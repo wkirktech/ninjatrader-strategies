@@ -7,6 +7,7 @@ Automated trading strategies for [NinjaTrader 8](https://ninjatrader.com/), writ
 | [EmaRejectionExecution](Strategies/EmaRejectionExecution.cs) | Detects price rejecting (or bouncing off) an EMA with lower-high / higher-low structure, then works a limit order that rides the EMA, with an on-chart dashboard and an AUTO on/off switch. |
 | [DeltaConfluence](Indicators/DeltaConfluence.cs) (indicator) | Cumulative delta candles with EMAs, delta swing structure and price/delta divergence; optional per-bar CSV logger for offline backtests. |
 | [BarLogger](Indicators/BarLogger.cs) (indicator) | Writes every closed bar of a chart (OHLCV, US Eastern time) to one CSV, for long-history research such as daily-bias tests. |
+| [IbBreak](Strategies/IbBreak.cs) | Initial balance 25% rule: at 10:30 ET, top quarter of the first hour -> long, bottom quarter -> short; stop and target scale with the IB range. Research strategy for the Strategy Analyzer. |
 
 > **Disclaimer:** this is personal project code shared for educational and portfolio purposes. It is not financial advice. Futures trading carries substantial risk of loss. Test in a simulation account first.
 
@@ -103,6 +104,15 @@ Writes every closed bar of the chart's series to `Documents\NinjaTrader 8\analys
 
 - Use the continuous contract `NQ ##-##` with *Merge policy: Merge back adjusted* (Tools > Options > Market data), or every roll shows up as a fake gap.
 - Set *Days to load* on the data series to the history wanted (e.g. 10 years daily, 3 years 1-minute). The output window prints the bar count and date range once loading finishes.
+
+## IbBreak
+
+One trade a day on 1-minute bars. IB = 9:30-10:30 ET. If the 10:30 ET bar closes in the top 25% of the IB, the IB high breaks later on about 90% of days (bottom 25% / IB low the same), so it goes long (short) at market.
+
+- **Stop:** `StopX` x IB range from the fill (default 0.25), never under `MinStopPts` (default 25).
+- **Target:** IB level + `TargetX` x IB range (default 1.0). Otherwise flat at `ExitTimeEt` (default 15:59 ET, filled at the 16:00 close).
+- **Filter:** optional narrow-IB switch: trade only when today's IB is smaller than the average of the previous 10.
+- Times are converted to US Eastern, so the chart's time zone does not matter. `PrintSignals` writes one line per trade for checking against offline studies.
 
 ## Agents
 
