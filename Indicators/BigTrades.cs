@@ -21,6 +21,7 @@ using NinjaTrader.NinjaScript;
 //   solid  = aggression, price ran PushPoints past the bubble within OutcomeSeconds
 //   hollow = absorption, no push and price traded back through the bubble price within BackSeconds
 //   faint  = neither
+// Orange = warning (possible fake-out): rejection wick on the bubble bar or a DeltaConfluence arrow against it nearby.
 // Works on any chart: trades come from a 1-tick series (bid/ask per trade), in history and live.
 // Research (2026-11-07, 44 NQ sessions): no mechanical edge from the bubbles alone; this is a discretionary aid.
 public enum BigTradesSizeMode { Fixed, Auto }
@@ -38,6 +39,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			public long Size;
 			public int Side;            // 1 buy, -1 sell
 			public int Outcome;         // 0 pending, 1 aggression, 2 absorption, 3 neither
+			public int Bar;             // chart bar holding the bubble
+			public volatile bool Warn;  // possible fake-out: rejection wick or opposite delta divergence (read by OnRender)
 		}
 
 		// Group being built for each side (index 0 = buys, 1 = sells)
@@ -53,7 +56,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private int lastSide = 1;
 
 		// Bar coloring: the chart bar holding the latest bubble is the anchor for the next ColorBarsCount bars
-		private int newAnchorBar = -1;     // set by the tick series, picked up when that chart bar closes
+		private Bubble newAnchor;          // set by the tick series, picked up when its chart bar closes
+		private Bubble anchor;
 		private int anchorBar = -1;
 		private double anchorHigh, anchorLow;
 		private int lastColor;             // 1 green, -1 red, 0 none yet since the anchor
@@ -64,13 +68,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private readonly List<long> openingSizes = new List<long>();
 		private long autoMin;
 
+		// Warnings: bubbles still being checked (data thread only), and a DeltaConfluence instance for its divergence arrows
+		private readonly List<Bubble> warnWatch = new List<Bubble>();
+		private DeltaConfluence dc;
+
 		// Logger (live bubbles only): rows queued here, written by a timer on a pool thread
 		private readonly object logLock = new object();
 		private List<string> logQueue = new List<string>();
 		private Timer logTimer;
 		private string instName;    // read on the data thread; the timer thread only uses this copy
 
-		private SharpDX.Direct2D1.Brush dxBuy, dxSell, dxText;
+		private SharpDX.Direct2D1.Brush dxBuy, dxSell, dxWarn, dxText;
 		private SharpDX.DirectWrite.TextFormat textFormat;
 
 		protected override void OnStateChange()
@@ -111,6 +119,13 @@ namespace NinjaTrader.NinjaScript.Indicators
 				LogFolder = Path.Combine(NinjaTrader.Core.Globals.UserDataDir, "analysis", "bubbles");
 				BuyBrush = Brushes.LimeGreen;
 				SellBrush = Brushes.Red;
+				WarnOnWick = true;
+				WickPct = 50;
+				WarnOnDivergence = true;
+				WarnBars = 5;
+				SoundOnWarn = true;
+				WarnSound = "OrderCanceled.wav";
+				WarnBrush = Brushes.Orange;
 			}
 			else if (State == State.Configure)
 			{
@@ -120,6 +135,14 @@ namespace NinjaTrader.NinjaScript.Indicators
 			{
 				eastern = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");   // handles DST
 				instName = Instrument.MasterInstrument.Name;
+				if (WarnOnDivergence)
+				{
+					// DeltaConfluence defaults (same arrows as the panel with default settings); no markers or sounds of its own
+					dc = DeltaConfluence(Input, DeltaResetMode.Session, 21, 55, 3, 20, 55, 0.15, 5, 2);
+					dc.ShowMarkers = false;
+					dc.SoundOnCircles = false;
+					dc.SoundOnArrows = false;
+				}
 				if (LogBubbles)
 					logTimer = new Timer(o => FlushLog(), null, 2000, 2000);
 			}
@@ -141,6 +164,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			if (BarsInProgress == 0)
 			{
+				CheckWarnings();
 				ColorBar();
 				return;
 			}
@@ -195,12 +219,15 @@ namespace NinjaTrader.NinjaScript.Indicators
 			DateTime et = TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(grpLast[g], DateTimeKind.Unspecified), NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo, eastern);
 			if (size >= Threshold(et, size))
 			{
-				Bubble bb = new Bubble { Time = grpLast[g], Price = grpPV[g] / size, Lo = grpLo[g], Hi = grpHi[g], Size = size, Side = g == 0 ? 1 : -1 };
+				Bubble bb = new Bubble { Time = grpLast[g], Price = grpPV[g] / size, Lo = grpLo[g], Hi = grpHi[g], Size = size, Side = g == 0 ? 1 : -1,
+					Bar = BarsArray[0].GetBar(grpLast[g]) };
 				lock (bubbleLock)
 					bubbles.Add(bb);
 				pending.Add(bb);
+				if (WarnOnWick || WarnOnDivergence)
+					warnWatch.Add(bb);
 				if (ColorBars)
-					newAnchorBar = BarsArray[0].GetBar(bb.Time);   // the chart bar that holds the bubble
+					newAnchor = bb;
 				if (State == State.Realtime)
 				{
 					// Every bubble: a short sound (buy and sell can differ). Bigger ones: an Alerts window entry instead.
@@ -214,6 +241,50 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 		}
 
+		// Chart bar closed: flag bubbles that look like fake-outs (drawn in WarnBrush, no bar colors in their direction).
+		//   Wick: the bubble bar has a wick against the bubble of at least WickPct % of its range (buy bubble, long upper wick).
+		//   Divergence: a DeltaConfluence arrow against the bubble within WarnBars bars before or after the bubble bar.
+		//               An arrow after the bubble turns it orange later, when that arrow prints.
+		private void CheckWarnings()
+		{
+			if (warnWatch.Count == 0)
+				return;
+			if (dc != null)
+				dc.Update();
+			for (int i = warnWatch.Count - 1; i >= 0; i--)
+			{
+				Bubble bb = warnWatch[i];
+				int ago = CurrentBar - bb.Bar;
+				if (ago < 0)
+					continue;   // its bar is still forming
+
+				bool warn = false;
+				double range = High[ago] - Low[ago];
+				if (WarnOnWick && range > 0)
+				{
+					double wick = bb.Side > 0 ? High[ago] - Math.Max(Open[ago], Close[ago]) : Math.Min(Open[ago], Close[ago]) - Low[ago];
+					warn = wick >= WickPct / 100 * range;
+				}
+				if (!warn && dc != null)
+					for (int k = Math.Max(0, ago - WarnBars); k <= Math.Min(CurrentBar, ago + WarnBars); k++)
+						if (dc.Divergence[k] == -bb.Side)
+						{
+							warn = true;
+							break;
+						}
+
+				if (warn)
+				{
+					bb.Warn = true;
+					if (SoundOnWarn && State == State.Realtime)
+						PlaySound(NinjaTrader.Core.Globals.InstallDir + @"\sounds\" + WarnSound);
+				}
+				// Done when flagged, or once arrows after the bubble can't count any more (+1: the arrow can land a bar late live)
+				if (warn || dc == null || ago > WarnBars + 1)
+					warnWatch.RemoveAt(i);
+			}
+		}
+
 		// Chart bar closed: the next ColorBarsCount bars after the latest bubble's bar are painted against that bar's range.
 		//   CloseBeyondRange (default): green when the bar closes above its high, red when it closes below its low
 		//                               (a structure break; a wick into the range in chop does not count).
@@ -223,13 +294,14 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			if (!ColorBars)
 				return;
-			if (newAnchorBar >= 0 && newAnchorBar <= CurrentBar)
+			if (newAnchor != null && newAnchor.Bar <= CurrentBar)
 			{
-				int ago = CurrentBar - newAnchorBar;
-				anchorBar = newAnchorBar;
+				int ago = CurrentBar - newAnchor.Bar;
+				anchor = newAnchor;
+				anchorBar = anchor.Bar;
 				anchorHigh = High[ago];
 				anchorLow = Low[ago];
-				newAnchorBar = -1;
+				newAnchor = null;
 				lastColor = 0;
 			}
 			int n = CurrentBar - anchorBar;
@@ -240,8 +312,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 				c = Close[0] > anchorHigh ? 1 : Close[0] < anchorLow ? -1 : 0;
 			else
 				c = High[0] > anchorHigh && Low[0] > anchorLow ? 1 : High[0] < anchorHigh && Low[0] < anchorLow ? -1 : 0;
-			if (c == 0)
-				return;
+			if (c == 0 || (anchor.Warn && c == anchor.Side))
+				return;   // flagged bubble: only the move against it (the fake-out reversal) is painted
 			BarBrush = c > 0 ? UpBarBrush : DownBarBrush;
 
 			// Structure turned (first color after the bubble, or green <-> red): sound, live only
@@ -357,6 +429,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			{
 				dxBuy = BuyBrush.ToDxBrush(RenderTarget);
 				dxSell = SellBrush.ToDxBrush(RenderTarget);
+				dxWarn = WarnBrush.ToDxBrush(RenderTarget);
 				dxText = Brushes.White.ToDxBrush(RenderTarget);
 			}
 		}
@@ -365,6 +438,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			if (dxBuy != null) { dxBuy.Dispose(); dxBuy = null; }
 			if (dxSell != null) { dxSell.Dispose(); dxSell = null; }
+			if (dxWarn != null) { dxWarn.Dispose(); dxWarn = null; }
 			if (dxText != null) { dxText.Dispose(); dxText = null; }
 			if (textFormat != null) { textFormat.Dispose(); textFormat = null; }
 		}
@@ -393,7 +467,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				float y = chartScale.GetYByValue(bb.Price);
 				float r = (float)Math.Min(40, Math.Max(4, 7 * BubbleScale * Math.Sqrt((double)bb.Size / Math.Max(1, MinSize))));
 				var ellipse = new SharpDX.Direct2D1.Ellipse(new SharpDX.Vector2(x, y), r, r);
-				SharpDX.Direct2D1.Brush brush = bb.Side > 0 ? dxBuy : dxSell;
+				SharpDX.Direct2D1.Brush brush = bb.Warn ? dxWarn : bb.Side > 0 ? dxBuy : dxSell;
 
 				// solid = aggression, hollow ring = absorption, faint = neither, half = still pending
 				if (bb.Outcome == 2)
@@ -528,6 +602,33 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Browsable(false)]
 		public string DownBarBrushSerializable { get { return Serialize.BrushToString(DownBarBrush); } set { DownBarBrush = Serialize.StringToBrush(value); } }
+
+		[Display(Name = "Warn on rejection wick", Description = "Bubble bar closes with a big wick against the bubble (buy bubble, long upper wick).", Order = 26, GroupName = "Warnings")]
+		public bool WarnOnWick { get; set; }
+
+		[Range(1, 100)]
+		[Display(Name = "Wick (% of bar range)", Order = 27, GroupName = "Warnings")]
+		public double WickPct { get; set; }
+
+		[Display(Name = "Warn on delta divergence", Description = "A DeltaConfluence arrow against the bubble near its bar (default DeltaConfluence settings). Loads the tick history a second time.", Order = 28, GroupName = "Warnings")]
+		public bool WarnOnDivergence { get; set; }
+
+		[Range(0, 100)]
+		[Display(Name = "Divergence within (bars)", Description = "Bars before or after the bubble bar. An arrow after the bubble flags it later, when the arrow prints.", Order = 29, GroupName = "Warnings")]
+		public int WarnBars { get; set; }
+
+		[Display(Name = "Sound on warning", Description = "Live only.", Order = 30, GroupName = "Warnings")]
+		public bool SoundOnWarn { get; set; }
+
+		[Display(Name = "Warning sound", Description = "File in NinjaTrader's sounds folder.", Order = 31, GroupName = "Warnings")]
+		public string WarnSound { get; set; }
+
+		[XmlIgnore]
+		[Display(Name = "Warning color", Order = 32, GroupName = "Warnings")]
+		public Brush WarnBrush { get; set; }
+
+		[Browsable(false)]
+		public string WarnBrushSerializable { get { return Serialize.BrushToString(WarnBrush); } set { WarnBrush = Serialize.StringToBrush(value); } }
 		#endregion
 	}
 }
