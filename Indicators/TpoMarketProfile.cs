@@ -646,7 +646,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				PriorHighlightPocBrush = Brushes.Yellow;
 				PriorHighlightGlobal = true;
 				PriorHighlightSingles = true;
-				HighlightToday = true;
+				HighlightToday = false;   // the developing POC slides with price and reads like a level (2026-11-24)
 				HighlightIb = true;
 				HighlightRange = true;
 				HighlightVolume = true;

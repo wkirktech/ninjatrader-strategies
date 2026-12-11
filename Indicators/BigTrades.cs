@@ -73,6 +73,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private SharpDX.Direct2D1.Brush dxBuy, dxSell, dxText;
 		private SharpDX.DirectWrite.TextFormat textFormat;
 
+		// Label in the panel's top-left corner, hidden unless Show title is on.
+		public override string DisplayName { get { return ShowTitle || State == State.SetDefaults ? Name : string.Empty; } }
+
 		protected override void OnStateChange()
 		{
 			if (State == State.SetDefaults)
@@ -94,6 +97,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				BackSeconds = 300;
 				BubbleScale = 1.0;
 				ShowLabels = true;
+				ShowTitle = false;
 				AlertSize = 0;
 				SoundOnBubble = true;
 				BuySound = "Alert2.wav";
@@ -452,6 +456,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Show size labels", Description = "Contract count on every bubble: inside when it fits, otherwise next to it.", Order = 9, GroupName = "Display")]
 		public bool ShowLabels { get; set; }
+
+		[Display(Name = "Show title", Description = "Indicator name in the chart's top-left corner.", Order = 9, GroupName = "Display")]
+		public bool ShowTitle { get; set; }
 
 		[XmlIgnore]
 		[Display(Name = "Buy color", Order = 10, GroupName = "Display")]

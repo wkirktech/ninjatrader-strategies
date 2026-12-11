@@ -25,8 +25,14 @@ using NinjaTrader.NinjaScript;
 // Trend range (closed bars): RangeCloses closes >= RangeStartLevel within RangeWindowBars bars start an uptrend range,
 //   held while PMARP stays >= UpFloor (mirror: <= 100 - RangeStartLevel, held while <= DownCeiling). Shaded with a dotted
 //   floor / ceiling line; voice on start (high), on the break (high) and every ContinuationMin minutes while it holds.
+//   FloorAlert: high alert as soon as the forming bar goes through the floor / ceiling; the close then says ended or held.
 //   Inside a range, crosses are said as pullbacks / dips and warnings against the range are muted (the break covers them).
 //   Context only: the 2026-11-10 backtests found no edge in trading the range (analysis\research\2026-11-10_pmarp_trend_*.md).
+// Key alerts only (default on, 2026-11-24): every voice above is muted except one: a FULL RESET cross (PMARP sat at
+//   <= 5 / >= 95 in the last 12 bars, the Signal <= 20 / >= 80, PMARP crosses it back) right after price reclaimed / held
+//   a level (up) or lost one (down). Levels = TradePlanPanel's LEVELS row (journal/shots/panel_<instrument>.txt).
+//   Up = red flag for shorts / a reversal long at the level; down = the mirror. A heads-up, not a signal: 5 years of NQ
+//   5-min, with or without the level it is a coin flip (analysis/research/2026-11-24_pmarp_extreme.md, section C).
 namespace NinjaTrader.NinjaScript.Indicators
 {
 	public class PMARPv3 : Indicator
@@ -38,6 +44,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private readonly Dictionary<string, DateTime> spoke = new Dictionary<string, DateTime>();
 		private ChartControl chartControlRef;
 		private object voice;   // SAPI.SpVoice (COM), created and used on the chart's UI thread
+
+		// Label in the panel's top-left corner, hidden unless Show title is on.
+		public override string DisplayName { get { return ShowTitle || State == State.SetDefaults ? Name : string.Empty; } }
 
 		protected override void OnStateChange()
 		{
@@ -68,6 +77,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 				UpFloor = 40;
 				DownCeiling = 20;
 				ShadeRange = true;
+				FloorAlert = true;
+				ShowTitle = false;
+				KeyAlertsOnly = true;
+				LevelBars = 4;
 
 				AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "PMARP");
 				AddPlot(new Stroke(Brushes.Orange, 1), PlotStyle.Line, "Signal");
@@ -100,6 +113,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private readonly HashSet<string> saidThisBar = new HashSet<string>();
 		private int range;   // +1 uptrend range, -1 downtrend range, 0 none (closed bars)
 		private DateTime rangeSince, rangeSaid;
+		private bool floorAlerted;   // live: PMARP went through the floor / ceiling inside the forming bar
 		private Brush upShade, downShade;
 
 		protected override void OnBarUpdate()
@@ -121,7 +135,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (CurrentBar < VwmaPeriod + Lookback + SignalPeriod + SlopeBars + 2) return;
 
 			bool live = State == State.Realtime;
-			if (live && !startSaid) { startSaid = true; if (VoiceAlerts) Say("P MARP " + TimeframeWords() + " voice alerts on.", false); }
+			if (live && !startSaid) { startSaid = true; if (VoiceAlerts) Say("P MARP " + TimeframeWords() + (KeyAlertsOnly ? " key alerts on." : " voice alerts on."), false); }
 			// history: every call is a closed bar. Live: the bar that just closed is [1] on the first tick of the next one.
 			if (!live) Commit(0);
 			else if (IsFirstTickOfBar) { Commit(1); saidThisBar.Clear(); }
@@ -133,8 +147,26 @@ namespace NinjaTrader.NinjaScript.Indicators
 			string tf = "P MARP " + TimeframeWords();
 			double pm = Value[0];
 			int cross = Value[0] > Signal[0] && Value[1] <= Signal[1] ? 1 : Value[0] < Signal[0] && Value[1] >= Signal[1] ? -1 : 0;
+			if (KeyAlertsOnly)
+			{
+				if (cross != 0 && FullReset(cross) && !saidThisBar.Contains("key " + cross))
+				{
+					string lv = LevelEvent(cross);
+					if (lv == null) { if (saidThisBar.Add("nolevel " + cross)) Print(string.Format("{0:HH:mm:ss} PMARPv3 reset cross {1}, no level: silent", DateTime.Now, cross > 0 ? "up" : "down")); }
+					else if (Once("key " + cross))
+						Say(string.Format("High alert. {0} full reset {1}, after {2} {3}. Red flag for {4}.", tf, cross > 0 ? "up" : "down",
+							cross > 0 ? "reclaiming" : "losing", lv, cross > 0 ? "shorts" : "longs"), true);
+				}
+				return;
+			}
 			string rn = range > 0 ? "Uptrend range" : "Downtrend range";
-			if (cross != 0 && range != 0 && Once("cross " + cross))
+			if (FloorAlert && range != 0 && !floorAlerted && (range > 0 ? pm < UpFloor : pm > DownCeiling))
+			{
+				floorAlerted = true;   // the bar close confirms (range ended) or clears it (held)
+				Say(string.Format("High alert. {0} broken. {1} {2} {3:0}, now {4:0}.", range > 0 ? "Uptrend floor" : "Downtrend ceiling", tf,
+					range > 0 ? "below" : "above", range > 0 ? UpFloor : DownCeiling, pm), true);
+			}
+			else if (cross != 0 && range != 0 && Once("cross " + cross))
 			{
 				if (cross == range)   // back with the range: a dip (rally) turning
 					Say(string.Format("{0}. {1} {2} turning {3}, crossed {4} its signal at {5:0}.", rn, tf, range > 0 ? "dip" : "rally", range > 0 ? "up" : "down", cross > 0 ? "above" : "below", pm), true);
@@ -173,7 +205,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (now != state) { runSince = Time[ago]; extremeSaid = false; }
 			UpdateRange(ago);
 
-			if (State == State.Realtime && VoiceAlerts && now != 0 && now == state && range == 0)
+			if (State == State.Realtime && VoiceAlerts && !KeyAlertsOnly && now != 0 && now == state && range == 0)
 			{
 				string tf = "P MARP " + TimeframeWords();
 				bool extreme = now > 0 ? v >= 80 : v <= 20;
@@ -202,15 +234,21 @@ namespace NinjaTrader.NinjaScript.Indicators
 				if (Value[k] >= RangeStartLevel) hi++;
 				if (Value[k] <= lowStart) lo++;
 			}
-			bool talk = State == State.Realtime && VoiceAlerts;
+			bool talk = State == State.Realtime && VoiceAlerts && !KeyAlertsOnly;
 			string tf = "P MARP " + TimeframeWords();
 			if ((range > 0 && v < UpFloor) || (range < 0 && v > DownCeiling))
 			{
-				if (talk)
+				if (talk && floorAlerted)   // already called live: short confirmation
+					Say(string.Format("{0} range ended {1} {2:0}, after {3:0} minutes.", range > 0 ? "Uptrend" : "Downtrend",
+						range > 0 ? "below" : "above", range > 0 ? UpFloor : DownCeiling, (Time[ago] - rangeSince).TotalMinutes), false);
+				else if (talk)
 					Say(string.Format("{0} {1} range broken {2} {3:0}, after {4:0} minutes. Now {5:0}.", tf, range > 0 ? "uptrend" : "downtrend",
 						range > 0 ? "below" : "above", range > 0 ? UpFloor : DownCeiling, (Time[ago] - rangeSince).TotalMinutes, v), true);
 				range = 0;
 			}
+			else if (range != 0 && floorAlerted && talk)   // the live break didn't hold at the close
+				Say(string.Format("{0} held, back {1} {2:0}.", range > 0 ? "Floor" : "Ceiling", range > 0 ? "above" : "below", range > 0 ? UpFloor : DownCeiling), false);
+			floorAlerted = false;
 			int start = hi >= RangeCloses && v >= RangeStartLevel ? 1 : lo >= RangeCloses && v <= lowStart ? -1 : 0;
 			if (start != 0 && start != range)
 			{
@@ -238,6 +276,63 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (saidThisBar.Contains(key)) return false;
 			saidThisBar.Add(key);
 			return Fresh(key);
+		}
+
+		// Full reset: the Signal at the extreme and PMARP at the floor (ceiling) within the last 12 bars.
+		private bool FullReset(int dir)
+		{
+			if (dir > 0 ? Signal[0] > 20 : Signal[0] < 80) return false;
+			for (int k = 0; k < 12 && k <= CurrentBar - VwmaPeriod - Lookback; k++)
+				if (dir > 0 ? Value[k] <= 5 : Value[k] >= 95) return true;
+			return false;
+		}
+
+		// The level price just reclaimed / held (dir 1: a low at or through it in the last LevelBars bars, the close
+		// above it) or lost (dir -1, mirrored), nearest the close: "IBL 26110". null = none, or no fresh panel levels.
+		private string LevelEvent(int dir)
+		{
+			List<KeyValuePair<string, double>> lv = PanelLevels();
+			if (lv == null || lv.Count == 0) return null;
+			double ext = dir > 0 ? double.MaxValue : double.MinValue, c = Close[0];
+			for (int k = 0; k < LevelBars && k <= CurrentBar; k++) ext = dir > 0 ? Math.Min(ext, Low[k]) : Math.Max(ext, High[k]);
+			string best = null; double dist = double.MaxValue;
+			foreach (KeyValuePair<string, double> l in lv)
+			{
+				bool hit = dir > 0 ? ext <= l.Value && c > l.Value : ext >= l.Value && c < l.Value;
+				if (hit && Math.Abs(c - l.Value) < dist) { dist = Math.Abs(c - l.Value); best = l.Key + " " + l.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture); }
+			}
+			return best;
+		}
+
+		// TradePlanPanel's LEVELS row; re-read only when the file changed, ignored when older than 30 min (panel not running)
+		private DateTime lvStamp = DateTime.MinValue;
+		private List<KeyValuePair<string, double>> lvCache;
+		private List<KeyValuePair<string, double>> PanelLevels()
+		{
+			try
+			{
+				string f = System.IO.Path.Combine(NinjaTrader.Core.Globals.UserDataDir, "analysis", "journal", "shots",
+					"panel_" + Instrument.MasterInstrument.Name + ".txt");
+				if (!System.IO.File.Exists(f)) return null;
+				DateTime m = System.IO.File.GetLastWriteTime(f);
+				if ((DateTime.Now - m).TotalMinutes > 30) return null;
+				if (m == lvStamp) return lvCache;
+				var outL = new List<KeyValuePair<string, double>>();
+				foreach (string line in System.IO.File.ReadAllLines(f))
+				{
+					if (!line.StartsWith("LEVELS ")) continue;
+					foreach (string part in line.Substring(7).Split('|'))
+					{
+						int eq = part.IndexOf('=');
+						double v;
+						if (eq > 0 && double.TryParse(part.Substring(eq + 1), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
+							outL.Add(new KeyValuePair<string, double>(part.Substring(0, eq).Trim(), v));
+					}
+				}
+				lvStamp = m; lvCache = outL;
+				return outL;
+			}
+			catch (Exception ex) { Print("PMARPv3 levels: " + ex.Message); return null; }
 		}
 
 		private string TimeframeWords()
@@ -318,6 +413,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Turn points", Description = "PMARP this far off the run's low (high) = turning up (down), even before the slope agrees.", Order = 6, GroupName = "PMARP")]
 		public double TurnPts { get; set; }
 
+		[Display(Name = "Show title", Description = "Indicator name in the panel's top-left corner.", Order = 7, GroupName = "PMARP")]
+		public bool ShowTitle { get; set; }
+
 		[Display(Name = "Voice alerts", Order = 1, GroupName = "Voice")]
 		public bool VoiceAlerts { get; set; }
 
@@ -335,6 +433,13 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "High alert voice", Description = "e.g. Microsoft Zira Desktop or Microsoft David Desktop.", Order = 5, GroupName = "Voice")]
 		public string HighAlertVoice { get; set; }
+
+		[Display(Name = "Key alerts only", Description = "Mute every voice alert except a full-reset signal cross right after a level was reclaimed / held (up) or lost (down). Levels from TradePlanPanel.", Order = 6, GroupName = "Voice")]
+		public bool KeyAlertsOnly { get; set; }
+
+		[Range(1, 20)]
+		[Display(Name = "Level bars", Description = "Key alert: the level touch must be within this many bars (the cross bar included).", Order = 7, GroupName = "Voice")]
+		public int LevelBars { get; set; }
 
 		[Display(Name = "Trend range", Description = "Detect PMARP trend ranges (shade, floor line, voice).", Order = 1, GroupName = "Trend range")]
 		public bool TrendRange { get; set; }
@@ -361,6 +466,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Shade range", Order = 7, GroupName = "Trend range")]
 		public bool ShadeRange { get; set; }
+
+		[Display(Name = "Intrabar floor alert", Description = "High alert the moment PMARP goes through the floor / ceiling inside the forming bar, before the close confirms the break.", Order = 8, GroupName = "Trend range")]
+		public bool FloorAlert { get; set; }
 		#endregion
 	}
 }
