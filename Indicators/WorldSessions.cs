@@ -77,6 +77,22 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private static Rule R(int z, int ah, int am, int bh, int bm, string n) { return new Rule { Zone = z, A = ah * 60 + am, B = bh * 60 + bm, Name = n }; }
 
 		private DispatcherTimer timer;
+
+		// 12-21 (user): click the box to collapse it to the headline + ET/PT line (warnings still colour the headline)
+		private bool mouseHooked;
+		private SharpDX.RectangleF boxRel;   // last drawn box, relative to the chart panel's top-left
+		private void OnChartMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+		{
+			if (ChartControl == null || ChartPanel == null || boxRel.Width <= 0) return;
+			System.Windows.Point p = e.GetPosition(ChartPanel as System.Windows.IInputElement);
+			float px = (float)ChartingExtensions.ConvertToHorizontalPixels(p.X, ChartControl.PresentationSource);
+			float py = (float)ChartingExtensions.ConvertToVerticalPixels(p.Y, ChartControl.PresentationSource);
+			if (px < boxRel.Left || px > boxRel.Right || py < boxRel.Top || py > boxRel.Bottom) return;
+			Collapsed = !Collapsed;
+			cacheMinute = -1;
+			e.Handled = true;
+			ChartControl.InvalidateVisual();
+		}
 		private int cacheMinute = -1;
 		private string cacheNow = "", cacheNext = "";
 		private DateTime cacheUtc;
@@ -151,12 +167,20 @@ namespace NinjaTrader.NinjaScript.Indicators
 						timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };   // repaint when no ticks come in
 						timer.Tick += (s, e) => { if (ChartControl != null) ChartControl.InvalidateVisual(); };
 						timer.Start();
+						if (!mouseHooked && ChartControl != null) { ChartControl.MouseLeftButtonDown += OnChartMouseDown; mouseHooked = true; }
 					});
 			}
 			else if (State == State.Terminated)
 			{
 				if (timer != null && ChartControl != null)
-					ChartControl.Dispatcher.InvokeAsync(() => { if (timer != null) { timer.Stop(); timer = null; } });
+				{
+					var cc = ChartControl;
+					cc.Dispatcher.InvokeAsync(() =>
+					{
+						if (timer != null) { timer.Stop(); timer = null; }
+						if (mouseHooked) { cc.MouseLeftButtonDown -= OnChartMouseDown; mouseHooked = false; }
+					});
+				}
 			}
 		}
 
@@ -349,6 +373,12 @@ namespace NinjaTrader.NinjaScript.Indicators
 				rows.Add(Tuple.Create("Range    " + (rp * 100).ToString("0") + "%  " + (mid ? "MID" : rp > 0.75 ? "top" : "bottom"), mid ? 4 : 2));
 			}
 
+			if (Collapsed)
+			{
+				rows.Clear(); l3 = "";
+				if (chop) l1 += "  ⚠ CHOP"; else if (lunch) l1 += "  ⚠ LUNCH";
+			}
+
 			var fac = NinjaTrader.Core.Globals.DirectWriteFactory;
 			using (var fBig = new SharpDX.DirectWrite.TextFormat(fac, "Segoe UI", SharpDX.DirectWrite.FontWeight.SemiBold, SharpDX.DirectWrite.FontStyle.Normal, FontSize + 1))
 			using (var fSmall = new SharpDX.DirectWrite.TextFormat(fac, "Segoe UI", FontSize - 2))
@@ -363,7 +393,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 				float tw = Math.Max(t1.Metrics.Width, Math.Max(t2.Metrics.Width, l3.Length > 0 ? t3.Metrics.Width : 0));
 				float rh = 0;
 				for (int i = 0; i < rl.Count; i++) { if (rows[i].Item2 < 0) { rh += sep; continue; } tw = Math.Max(tw, rl[i].Metrics.Width); rh += rl[i].Metrics.Height + gap; }
-				float w = tw + pad * 2 + accentW + 4;
+				float toggleW = 14;   // room for the − / + marker in the top-right corner
+				float w = tw + pad * 2 + accentW + 4 + toggleW;
 				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + rh + pad * 2;
 				float margin = 10;
 				bool right = Corner == BoxCorner.TopRight || Corner == BoxCorner.BottomRight, top = Corner == BoxCorner.TopRight || Corner == BoxCorner.TopLeft;
@@ -386,6 +417,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 					var rr = new SharpDX.Direct2D1.RoundedRectangle { Rect = new SharpDX.RectangleF(x, y, w, h), RadiusX = 6, RadiusY = 6 };
 					RenderTarget.FillRoundedRectangle(rr, bg);
 					RenderTarget.DrawRoundedRectangle(rr, edge, 1f);
+					boxRel = new SharpDX.RectangleF(x - ChartPanel.X, y - ChartPanel.Y, w, h);
+					using (var tg = new SharpDX.DirectWrite.TextLayout(fac, Collapsed ? "+" : "−", fSmall, 20, 20))
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(x + w - pad - tg.Metrics.Width, y + pad - 1), tg, dim);
 					RenderTarget.FillRectangle(new SharpDX.RectangleF(x + pad - 2, y + pad + 1, accentW, h - pad * 2 - 2), bar);
 					float tx = x + pad + accentW + 4, ty = y + pad;
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t1, chop ? dn : lunch ? amber : main); ty += t1.Metrics.Height + gap;
@@ -443,6 +477,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Show exchange clocks", Order = 6, GroupName = "Box")]
 		public bool ShowClocks { get; set; }
+
+		[Display(Name = "Collapsed (or click the box)", Description = "Headline + ET/PT time only. Click the box on the chart to toggle; Ctrl+S the workspace to keep it.", Order = 7, GroupName = "Box")]
+		public bool Collapsed { get; set; }
 
 		[Display(Name = "Show LUNCH / CHOP warnings + range row", Order = 1, GroupName = "Warnings")]
 		public bool ShowWarnings { get; set; }
