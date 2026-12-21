@@ -1,5 +1,6 @@
 // WorldSessions (2026-12-20, user): one small, mostly transparent box in a chart corner naming the trading-session
 // phase we are in (NY Morning / NY Lunch / NY Afternoon, Europe ..., Asia ...), the time in ET and PT, and the next phase.
+// Exchange clocks: Tokyo, Hong Kong, Shanghai, London, New York local time + open / lunch / closed.
 // Context rows (from GFX2): price vs the Globex VWAP (18:00 ET reset), vs the EMA, and the 09:30:00-09:30:30 ET opening-range trend.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
@@ -27,6 +28,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private static readonly TimeZoneInfo TzLdn = TimeZoneInfo.FindSystemTimeZoneById("GMT Standard Time");
 		private static readonly TimeZoneInfo TzTky = TimeZoneInfo.FindSystemTimeZoneById("Tokyo Standard Time");
 		private static readonly TimeZoneInfo TzPt = TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time");
+		private static readonly TimeZoneInfo TzHk = TimeZoneInfo.FindSystemTimeZoneById("China Standard Time");   // UTC+8, no DST: Hong Kong + Shanghai
 
 		// zone, start, end (minutes after local midnight, end exclusive), name -- checked in order, NY first
 		private struct Rule { public int Zone; public int A; public int B; public string Name; }
@@ -35,8 +37,42 @@ namespace NinjaTrader.NinjaScript.Indicators
 			R(0, 9, 30, 12, 0, "NY Morning"), R(0, 12, 0, 13, 30, "NY Lunch"), R(0, 13, 30, 16, 0, "NY Afternoon"),
 			R(0, 16, 0, 17, 0, "NY After Hours"), R(0, 17, 0, 18, 0, "CME Break"),
 			R(1, 8, 0, 12, 0, "Europe Morning"), R(1, 12, 0, 13, 0, "Europe Lunch"), R(1, 13, 0, 24, 0, "Europe Afternoon / NY Pre-Market"),
-			R(2, 9, 0, 11, 30, "Asia Morning"), R(2, 11, 30, 13, 0, "Asia Lunch"), R(2, 13, 0, 16, 0, "Asia Afternoon"),
+			// 12-21 (user): lunch = Tokyo's break (11:30 JST) until Hong Kong + Shanghai reopen (13:00 local = 14:00 JST);
+			// afternoon = until Hong Kong closes (16:00 HKT = 03:00 ET in winter, the London open)
+			R(2, 9, 0, 11, 30, "Asia Morning"), R(2, 11, 30, 14, 0, "Asia Lunch"), R(3, 13, 0, 16, 0, "Asia Afternoon"),
 		};
+		private static TimeZoneInfo Zone(int z) { return z == 0 ? TzNy : z == 1 ? TzLdn : z == 2 ? TzTky : TzHk; }
+
+		// exchange clocks: name, zone, regular sessions in local minutes (two = lunch between); holidays not handled
+		private struct Exch { public string Name; public int Zone; public int[] S; }
+		private static readonly Exch[] Exchanges =
+		{
+			new Exch { Name = "Tokyo", Zone = 2, S = new[] { 540, 690, 750, 930 } },        // 09:00-11:30, 12:30-15:30
+			new Exch { Name = "Hong Kong", Zone = 3, S = new[] { 570, 720, 780, 960 } },    // 09:30-12:00, 13:00-16:00
+			new Exch { Name = "Shanghai", Zone = 3, S = new[] { 570, 690, 780, 900 } },     // 09:30-11:30, 13:00-15:00
+			new Exch { Name = "London", Zone = 1, S = new[] { 480, 990 } },                 // 08:00-16:30
+			new Exch { Name = "New York", Zone = 0, S = new[] { 570, 960 } },               // 09:30-16:00 (pre-market from 04:00)
+		};
+
+		/// <summary>Local time + status ("open", "lunch", "pre-market", "closed") of each exchange (same as market_sessions.exchange_status).</summary>
+		public static System.Collections.Generic.List<Tuple<string, string, string>> ExchangeStatus(DateTime utc)
+		{
+			var o = new System.Collections.Generic.List<Tuple<string, string, string>>();
+			foreach (Exch x in Exchanges)
+			{
+				DateTime lt = TimeZoneInfo.ConvertTimeFromUtc(utc, Zone(x.Zone));
+				int m = lt.Hour * 60 + lt.Minute;
+				string st = "closed";
+				if (lt.DayOfWeek != DayOfWeek.Saturday && lt.DayOfWeek != DayOfWeek.Sunday)
+				{
+					if ((m >= x.S[0] && m < x.S[1]) || (x.S.Length > 2 && m >= x.S[2] && m < x.S[3])) st = "open";
+					else if (x.S.Length > 2 && m >= x.S[1] && m < x.S[2]) st = "lunch";
+					else if (x.Zone == 0 && m >= 240 && m < 570) st = "pre-market";
+				}
+				o.Add(Tuple.Create(x.Name, lt.ToString("HH:mm"), st));
+			}
+			return o;
+		}
 		private static Rule R(int z, int ah, int am, int bh, int bm, string n) { return new Rule { Zone = z, A = ah * 60 + am, B = bh * 60 + bm, Name = n }; }
 
 		private DispatcherTimer timer;
@@ -72,6 +108,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				EmaPeriod = 50;
 				OrStartEt = 93000;
 				OrEndEt = 93030;
+				ShowClocks = true;
 			}
 			else if (State == State.Configure)
 			{
@@ -147,7 +184,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				return "Weekend";
 			foreach (Rule r in Rules)
 			{
-				DateTime lt = TimeZoneInfo.ConvertTimeFromUtc(utc, r.Zone == 0 ? TzNy : r.Zone == 1 ? TzLdn : TzTky);
+				DateTime lt = TimeZoneInfo.ConvertTimeFromUtc(utc, Zone(r.Zone));
 				int m = lt.Hour * 60 + lt.Minute;
 				if (m >= r.A && m < r.B)
 				{
@@ -155,8 +192,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 					return r.Name;
 				}
 			}
-			DateTime tk = TimeZoneInfo.ConvertTimeFromUtc(utc, TzTky);
-			return tk.Hour >= 16 ? "Pre-London" : "Globex Open";
+			DateTime hk = TimeZoneInfo.ConvertTimeFromUtc(utc, TzHk);
+			return hk.Hour >= 16 ? "Pre-London" : "Globex Open";   // Hong Kong closed, London not open / before Tokyo opens
 		}
 
 		/// <summary>The phase now (NinjaTrader clock), for strategies / loggers.</summary>
@@ -207,10 +244,18 @@ namespace NinjaTrader.NinjaScript.Indicators
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
 			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT", l3 = ShowNext ? cacheNext : "";
-			// context rows: text + colour (0 green, 1 red, 2 white, 3 grey)
+			// rows: text + colour (0 green, 1 red, 2 white, 3 grey, 4 amber, 5 dim, -1 = separator line)
 			var rows = new System.Collections.Generic.List<Tuple<string, int>>();
+			if (ShowClocks)
+			{
+				rows.Add(Tuple.Create(" ", -1));
+				foreach (var c in ExchangeStatus(utc))
+					rows.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
+						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
+			}
 			if (ShowContext && ctxReady)
 			{
+				rows.Add(Tuple.Create(" ", -1));
 				double c = ctxClose;
 				bool aV = ctxVwap > 0 && c > ctxVwap, aE = ctxEma > 0 && c > ctxEma;
 				if (ctxVwap > 0) rows.Add(Tuple.Create("VWAP     " + (aV ? "\u25B2 Above  " : "\u25BC Below  ") + (c - ctxVwap).ToString("+0;-0"), aV ? 0 : 1));
@@ -233,12 +278,12 @@ namespace NinjaTrader.NinjaScript.Indicators
 			{
 				var rl = new System.Collections.Generic.List<SharpDX.DirectWrite.TextLayout>();
 				foreach (var r in rows) rl.Add(new SharpDX.DirectWrite.TextLayout(fac, r.Item1, fRow, 600, 50));
-				float pad = 8, gap = 2, accentW = 3, sep = rl.Count > 0 ? 7 : 0;
+				float pad = 8, gap = 2, accentW = 3, sep = 7;
 				float tw = Math.Max(t1.Metrics.Width, Math.Max(t2.Metrics.Width, l3.Length > 0 ? t3.Metrics.Width : 0));
 				float rh = 0;
-				foreach (var t in rl) { tw = Math.Max(tw, t.Metrics.Width); rh += t.Metrics.Height + gap; }
+				for (int i = 0; i < rl.Count; i++) { if (rows[i].Item2 < 0) { rh += sep; continue; } tw = Math.Max(tw, rl[i].Metrics.Width); rh += rl[i].Metrics.Height + gap; }
 				float w = tw + pad * 2 + accentW + 4;
-				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + sep + rh + pad * 2;
+				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + rh + pad * 2;
 				float margin = 10;
 				bool right = Corner == BoxCorner.TopRight || Corner == BoxCorner.BottomRight, top = Corner == BoxCorner.TopRight || Corner == BoxCorner.TopLeft;
 				float x = right ? ChartPanel.X + ChartPanel.W - w - margin : ChartPanel.X + margin;
@@ -255,6 +300,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				using (var up = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.35f, 0.85f, 0.45f, 0.95f)))
 				using (var dn = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.38f, 0.38f, 0.95f)))
 				using (var grey = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.60f, 0.62f, 0.66f, 0.85f)))
+				using (var amber = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.95f)))
 				{
 					var rr = new SharpDX.Direct2D1.RoundedRectangle { Rect = new SharpDX.RectangleF(x, y, w, h), RadiusX = 6, RadiusY = 6 };
 					RenderTarget.FillRoundedRectangle(rr, bg);
@@ -264,16 +310,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t1, main); ty += t1.Metrics.Height + gap;
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t2, dim); ty += t2.Metrics.Height + gap;
 					if (l3.Length > 0) { RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t3, dim); ty += t3.Metrics.Height + gap; }
-					if (rl.Count > 0)
+					for (int i = 0; i < rl.Count; i++)
 					{
-						RenderTarget.DrawLine(new SharpDX.Vector2(tx, ty + sep / 2 - 1), new SharpDX.Vector2(x + w - pad, ty + sep / 2 - 1), edge, 1f);
-						ty += sep;
-						for (int i = 0; i < rl.Count; i++)
+						int k = rows[i].Item2;
+						if (k < 0)
 						{
-							int k = rows[i].Item2;
-							RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), rl[i], k == 0 ? up : k == 1 ? dn : k == 2 ? main : grey);
-							ty += rl[i].Metrics.Height + gap;
+							RenderTarget.DrawLine(new SharpDX.Vector2(tx, ty + sep / 2 - 1), new SharpDX.Vector2(x + w - pad, ty + sep / 2 - 1), edge, 1f);
+							ty += sep;
+							continue;
 						}
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), rl[i], k == 0 ? up : k == 1 ? dn : k == 2 ? main : k == 4 ? amber : k == 5 ? dim : grey);
+						ty += rl[i].Metrics.Height + gap;
 					}
 				}
 				RenderTarget.AntialiasMode = aa;
@@ -312,6 +359,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Opening range end, ET (HHMMSS)", Order = 4, GroupName = "Context (GFX2)")]
 		public int OrEndEt { get; set; }
+
+		[Display(Name = "Show exchange clocks", Order = 6, GroupName = "Box")]
+		public bool ShowClocks { get; set; }
 		#endregion
 	}
 }
