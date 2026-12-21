@@ -2,6 +2,7 @@
 // phase we are in (NY Morning / NY Lunch / NY Afternoon, Europe ..., Asia ...), the time in ET and PT, and the next phase.
 // Exchange clocks: Tokyo, Hong Kong, Shanghai, London, New York local time + open / lunch / closed.
 // Context rows (from GFX2): price vs the Globex VWAP (18:00 ET reset), vs the EMA, and the 09:30:00-09:30:30 ET opening-range trend.
+// Warnings (12-21): LUNCH 11:30-13:30 ET and CHOP (EMA 55 magnet) under the phase; Range row = position in today's RTH range.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
 // Clock = NinjaTrader's (Core.Globals.Now), so Playback shows the replay time. Draws nothing on the price scale.
@@ -76,6 +77,22 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private static Rule R(int z, int ah, int am, int bh, int bm, string n) { return new Rule { Zone = z, A = ah * 60 + am, B = bh * 60 + bm, Name = n }; }
 
 		private DispatcherTimer timer;
+
+		// 12-21 (user): click the box to collapse it to the headline + ET/PT line (warnings still colour the headline)
+		private bool mouseHooked;
+		private SharpDX.RectangleF boxRel;   // last drawn box, relative to the chart panel's top-left
+		private void OnChartMouseDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+		{
+			if (ChartControl == null || ChartPanel == null || boxRel.Width <= 0) return;
+			System.Windows.Point p = e.GetPosition(ChartPanel as System.Windows.IInputElement);
+			float px = (float)ChartingExtensions.ConvertToHorizontalPixels(p.X, ChartControl.PresentationSource);
+			float py = (float)ChartingExtensions.ConvertToVerticalPixels(p.Y, ChartControl.PresentationSource);
+			if (px < boxRel.Left || px > boxRel.Right || py < boxRel.Top || py > boxRel.Bottom) return;
+			Collapsed = !Collapsed;
+			cacheMinute = -1;
+			e.Handled = true;
+			ChartControl.InvalidateVisual();
+		}
 		private int cacheMinute = -1;
 		private string cacheNow = "", cacheNext = "";
 		private DateTime cacheUtc;
@@ -86,6 +103,20 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private DateTime vSession = DateTime.MinValue;
 		private double ctxClose, ctxVwap, ctxEma, orH, orL, orHToday, orLToday;
 		private bool ctxReady;
+
+		// warnings (2026-12-21, user: traded chop around a flat EMA 55 at 13:19 ET, lunch). Awareness only: the 11-09 study
+		// (research/2026-11-09_chop_tf.md) found an EMA-cross flag doesn't separate good from bad entries, so it never blocks.
+		// CHOP tuned on 377t NQ 2026-10-05..12-21 (scratch tune_chop.py): over the last ChopMinutes, closes crossed the EMA
+		// >= ChopCrosses times, price within ChopDistance pts of it and the EMA moved <= ChopSlope pts (flat). Defaults 2 / 20 / 10:
+		// ~14% of RTH bars (4 crosses: ~13%, but it dropped out mid-chop); on 13:19 ET to the close of the 12-21 chop. Held ChopHoldMinutes after the last hit; off 09:30-09:45 ET.
+		private EMA chopEma;
+		private readonly System.Collections.Generic.List<DateTime> cTime = new System.Collections.Generic.List<DateTime>();
+		private readonly System.Collections.Generic.List<int> cSide = new System.Collections.Generic.List<int>(), cCross = new System.Collections.Generic.List<int>();
+		private readonly System.Collections.Generic.List<double> cEma = new System.Collections.Generic.List<double>();
+		private int cJ0;
+		private DateTime chopLastHit = DateTime.MinValue, chopBarTime = DateTime.MinValue;
+		private int chopX; private double chopDist;
+		private double rthHi, rthLo; private DateTime rthDate = DateTime.MinValue; private bool rthAfterIb;
 
 		protected override void OnStateChange()
 		{
@@ -105,10 +136,20 @@ namespace NinjaTrader.NinjaScript.Indicators
 				ShowNext = true;
 				OffsetY = 30;
 				ShowContext = true;
-				EmaPeriod = 50;
+				EmaPeriod = 55;
 				OrStartEt = 93000;
 				OrEndEt = 93030;
 				ShowClocks = true;
+				ShowWarnings = true;
+				HideClosedMinutes = 60;
+				LunchStartEt = 1130;
+				LunchEndEt = 1330;
+				ChopEmaPeriod = 55;
+				ChopMinutes = 30;
+				ChopCrosses = 2;   // 12-21 pm: was 4; went quiet while price still hugged a flat EMA (14:33 ET)
+				ChopDistance = 20;
+				ChopSlope = 10;
+				ChopHoldMinutes = 10;
 			}
 			else if (State == State.Configure)
 			{
@@ -117,6 +158,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			else if (State == State.DataLoaded)
 			{
 				if (ShowContext) ema = EMA(Closes[0], EmaPeriod);
+				if (ShowWarnings) chopEma = ShowContext && EmaPeriod == ChopEmaPeriod ? ema : EMA(Closes[0], ChopEmaPeriod);
 			}
 			else if (State == State.Historical)
 			{
@@ -126,12 +168,20 @@ namespace NinjaTrader.NinjaScript.Indicators
 						timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };   // repaint when no ticks come in
 						timer.Tick += (s, e) => { if (ChartControl != null) ChartControl.InvalidateVisual(); };
 						timer.Start();
+						if (!mouseHooked && ChartControl != null) { ChartControl.MouseLeftButtonDown += OnChartMouseDown; mouseHooked = true; }
 					});
 			}
 			else if (State == State.Terminated)
 			{
 				if (timer != null && ChartControl != null)
-					ChartControl.Dispatcher.InvokeAsync(() => { if (timer != null) { timer.Stop(); timer = null; } });
+				{
+					var cc = ChartControl;
+					cc.Dispatcher.InvokeAsync(() =>
+					{
+						if (timer != null) { timer.Stop(); timer = null; }
+						if (mouseHooked) { cc.MouseLeftButtonDown -= OnChartMouseDown; mouseHooked = false; }
+					});
+				}
 			}
 		}
 
@@ -142,6 +192,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		protected override void OnBarUpdate()
 		{
+			if (BarsInProgress == 0 && ShowWarnings && chopEma != null) UpdateWarnings();
 			if (!ShowContext) return;
 			if (BarsInProgress == 1)
 			{
@@ -173,6 +224,44 @@ namespace NinjaTrader.NinjaScript.Indicators
 			ctxClose = Close[0];
 			ctxReady = true;
 		}
+
+		// CHOP (EMA magnet) state on the chart's own bars + today's RTH range (for the mid-range / equilibrium read)
+		private void UpdateWarnings()
+		{
+			int i = CurrentBars[0];
+			DateTime t = Time[0];
+			double c = Close[0], e = chopEma[0];
+			int side = c >= e ? 1 : -1;
+			if (cTime.Count == i) { cTime.Add(t); cSide.Add(side); cCross.Add(0); cEma.Add(e); }
+			else if (cTime.Count == i + 1) { cTime[i] = t; cSide[i] = side; cEma[i] = e; }
+			else return;
+			cCross[i] = i == 0 ? 0 : cCross[i - 1] + (cSide[i] != cSide[i - 1] ? 1 : 0);
+			DateTime from = t.AddMinutes(-ChopMinutes);
+			if (cJ0 > i) cJ0 = i;
+			while (cJ0 < i && cTime[cJ0] < from) cJ0++;
+			chopX = cCross[i] - cCross[Math.Max(cJ0, 1) - 1];
+			chopDist = c - e;
+			DateTime et = ToEt(t);
+			int hm = et.Hour * 100 + et.Minute;
+			bool weekday = et.DayOfWeek != DayOfWeek.Saturday && et.DayOfWeek != DayOfWeek.Sunday;
+			bool openSkip = hm >= 930 && hm < 945;   // the EMA still carries the overnight level
+			if (i >= ChopEmaPeriod && !openSkip && chopX >= ChopCrosses && Math.Abs(chopDist) <= ChopDistance && Math.Abs(e - cEma[cJ0]) <= ChopSlope)
+				chopLastHit = t;
+			chopBarTime = t;
+			if (weekday && hm >= 930 && hm < 1600)
+			{
+				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; }
+				else { rthHi = Math.Max(rthHi, High[0]); rthLo = Math.Min(rthLo, Low[0]); }
+			}
+			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
+			wClose = c;
+		}
+		private double wClose;
+
+		private bool ChopOn { get { return ShowWarnings && chopLastHit != DateTime.MinValue && (chopBarTime - chopLastHit).TotalMinutes <= ChopHoldMinutes; } }
+
+		/// <summary>Position in today's RTH range, 0..1 (-1 before 10:30 ET / outside RTH).</summary>
+		private double RangePos { get { return ShowWarnings && rthAfterIb && rthHi > rthLo ? (wClose - rthLo) / (rthHi - rthLo) : -1; } }
 
 		/// <summary>Session phase at a UTC moment (same rules as market_sessions.phase).</summary>
 		public static string PhaseAt(DateTime utc)
@@ -228,6 +317,42 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 		}
 
+		// Exchange clock rows, rebuilt once a minute. 12-21 (user): an exchange closed for over HideClosedMinutes is dropped
+		// (New York always stays); while dropped, it comes back as an amber "opens in Xm" heads-up in the hour before it opens.
+		private int clockMinute = -1;
+		private System.Collections.Generic.List<Tuple<string, int>> clockRows = new System.Collections.Generic.List<Tuple<string, int>>();
+		private System.Collections.Generic.List<Tuple<string, int>> ClockRows(DateTime utc)
+		{
+			int minute = (int)(utc.Ticks / TimeSpan.TicksPerMinute);
+			if (minute == clockMinute) return clockRows;
+			clockMinute = minute;
+			var rowsOut = new System.Collections.Generic.List<Tuple<string, int>>();
+			var now = ExchangeStatus(utc);
+			var before = ExchangeStatus(utc.AddMinutes(-HideClosedMinutes));
+			int ahead = 60;
+			var future = new System.Collections.Generic.List<System.Collections.Generic.List<Tuple<string, string, string>>>();
+			for (int m = 1; m <= ahead; m++) future.Add(ExchangeStatus(utc.AddMinutes(m)));
+			for (int k = 0; k < now.Count; k++)
+			{
+				var c = now[k];
+				bool hidden = c.Item1 != "New York" && HideClosedMinutes > 0 && c.Item3 == "closed" && before[k].Item3 == "closed";
+				if (!hidden)
+				{
+					rowsOut.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
+						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
+					continue;
+				}
+				for (int m = 1; m <= future.Count; m++)
+					if (future[m - 1][k].Item3 == "open")
+					{
+						rowsOut.Add(Tuple.Create(c.Item1.PadRight(10) + "opens in " + m + "m", 4));
+						break;
+					}
+			}
+			clockRows = rowsOut;
+			return clockRows;
+		}
+
 		private static System.Windows.Media.Color Accent(string p)
 		{
 			if (p.StartsWith("NY")) return System.Windows.Media.Color.FromRgb(240, 160, 60);
@@ -246,12 +371,22 @@ namespace NinjaTrader.NinjaScript.Indicators
 			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT", l3 = ShowNext ? cacheNext : "";
 			// rows: text + colour (0 green, 1 red, 2 white, 3 grey, 4 amber, 5 dim, -1 = separator line)
 			var rows = new System.Collections.Generic.List<Tuple<string, int>>();
+			// warnings first, right under the phase (12-21, user's payout-killer rules)
+			int etHm = et.Hour * 100 + et.Minute;
+			bool lunch = ShowWarnings && et.DayOfWeek != DayOfWeek.Saturday && et.DayOfWeek != DayOfWeek.Sunday && etHm >= LunchStartEt && etHm < LunchEndEt;
+			bool chop = ChopOn;
+			double rp = RangePos;
+			bool mid = rp >= 0.25 && rp <= 0.75;
+			if (lunch || chop)
+			{
+				rows.Add(Tuple.Create(" ", -1));
+				if (chop) rows.Add(Tuple.Create("⚠ CHOP   EMA " + ChopEmaPeriod + " magnet", 1));
+				if (lunch) rows.Add(Tuple.Create("⚠ LUNCH  low vol to " + (LunchEndEt / 100) + ":" + (LunchEndEt % 100).ToString("00"), 4));
+			}
 			if (ShowClocks)
 			{
 				rows.Add(Tuple.Create(" ", -1));
-				foreach (var c in ExchangeStatus(utc))
-					rows.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
-						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
+				rows.AddRange(ClockRows(utc));
 			}
 			if (ShowContext && ctxReady)
 			{
@@ -266,6 +401,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 				else if (c < orL) { tr = "BEARISH"; tc = !aE && !aV ? 1 : 2; }
 				else { tr = "NEUTRAL (inside OR)"; tc = 3; }
 				rows.Add(Tuple.Create("Trend    " + tr, tc));
+			}
+			if (rp >= 0)
+			{
+				if (!(ShowContext && ctxReady)) rows.Add(Tuple.Create(" ", -1));
+				rows.Add(Tuple.Create("Range    " + (rp * 100).ToString("0") + "%  " + (mid ? "MID" : rp > 0.75 ? "top" : "bottom"), mid ? 4 : 2));
+			}
+
+			if (Collapsed)
+			{
+				rows.Clear(); l3 = "";
+				if (chop) l1 += "  ⚠ CHOP"; else if (lunch) l1 += "  ⚠ LUNCH";
 			}
 
 			var fac = NinjaTrader.Core.Globals.DirectWriteFactory;
@@ -282,14 +428,15 @@ namespace NinjaTrader.NinjaScript.Indicators
 				float tw = Math.Max(t1.Metrics.Width, Math.Max(t2.Metrics.Width, l3.Length > 0 ? t3.Metrics.Width : 0));
 				float rh = 0;
 				for (int i = 0; i < rl.Count; i++) { if (rows[i].Item2 < 0) { rh += sep; continue; } tw = Math.Max(tw, rl[i].Metrics.Width); rh += rl[i].Metrics.Height + gap; }
-				float w = tw + pad * 2 + accentW + 4;
+				float toggleW = 14;   // room for the − / + marker in the top-right corner
+				float w = tw + pad * 2 + accentW + 4 + toggleW;
 				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + rh + pad * 2;
 				float margin = 10;
 				bool right = Corner == BoxCorner.TopRight || Corner == BoxCorner.BottomRight, top = Corner == BoxCorner.TopRight || Corner == BoxCorner.TopLeft;
 				float x = right ? ChartPanel.X + ChartPanel.W - w - margin : ChartPanel.X + margin;
 				float y = top ? ChartPanel.Y + OffsetY : ChartPanel.Y + ChartPanel.H - h - OffsetY;
 
-				var acc = Accent(l1);
+				var acc = chop ? System.Windows.Media.Color.FromRgb(240, 80, 80) : lunch ? System.Windows.Media.Color.FromRgb(245, 190, 60) : Accent(l1);
 				var aa = RenderTarget.AntialiasMode;
 				RenderTarget.AntialiasMode = SharpDX.Direct2D1.AntialiasMode.PerPrimitive;
 				using (var bg = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.08f, 0.09f, 0.11f, BoxOpacity / 100f)))
@@ -305,9 +452,12 @@ namespace NinjaTrader.NinjaScript.Indicators
 					var rr = new SharpDX.Direct2D1.RoundedRectangle { Rect = new SharpDX.RectangleF(x, y, w, h), RadiusX = 6, RadiusY = 6 };
 					RenderTarget.FillRoundedRectangle(rr, bg);
 					RenderTarget.DrawRoundedRectangle(rr, edge, 1f);
+					boxRel = new SharpDX.RectangleF(x - ChartPanel.X, y - ChartPanel.Y, w, h);
+					using (var tg = new SharpDX.DirectWrite.TextLayout(fac, Collapsed ? "+" : "−", fSmall, 20, 20))
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(x + w - pad - tg.Metrics.Width, y + pad - 1), tg, dim);
 					RenderTarget.FillRectangle(new SharpDX.RectangleF(x + pad - 2, y + pad + 1, accentW, h - pad * 2 - 2), bar);
 					float tx = x + pad + accentW + 4, ty = y + pad;
-					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t1, main); ty += t1.Metrics.Height + gap;
+					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t1, chop ? dn : lunch ? amber : main); ty += t1.Metrics.Height + gap;
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t2, dim); ty += t2.Metrics.Height + gap;
 					if (l3.Length > 0) { RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t3, dim); ty += t3.Metrics.Height + gap; }
 					for (int i = 0; i < rl.Count; i++)
@@ -362,6 +512,46 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Show exchange clocks", Order = 6, GroupName = "Box")]
 		public bool ShowClocks { get; set; }
+
+		[Range(0, 1440)]
+		[Display(Name = "Hide exchanges closed longer than (min)", Description = "0 = always show every clock. New York always shows.", Order = 8, GroupName = "Box")]
+		public int HideClosedMinutes { get; set; }
+
+		[Display(Name = "Collapsed (or click the box)", Description = "Headline + ET/PT time only. Click the box on the chart to toggle; Ctrl+S the workspace to keep it.", Order = 7, GroupName = "Box")]
+		public bool Collapsed { get; set; }
+
+		[Display(Name = "Show LUNCH / CHOP warnings + range row", Order = 1, GroupName = "Warnings")]
+		public bool ShowWarnings { get; set; }
+
+		[Display(Name = "Lunch start, ET (HHMM)", Order = 2, GroupName = "Warnings")]
+		public int LunchStartEt { get; set; }
+
+		[Display(Name = "Lunch end, ET (HHMM)", Order = 3, GroupName = "Warnings")]
+		public int LunchEndEt { get; set; }
+
+		[Range(2, 500)]
+		[Display(Name = "Chop EMA period (chart bars)", Order = 4, GroupName = "Warnings")]
+		public int ChopEmaPeriod { get; set; }
+
+		[Range(5, 240)]
+		[Display(Name = "Chop window (minutes)", Order = 5, GroupName = "Warnings")]
+		public int ChopMinutes { get; set; }
+
+		[Range(1, 50)]
+		[Display(Name = "Chop: EMA crosses in window >=", Order = 6, GroupName = "Warnings")]
+		public int ChopCrosses { get; set; }
+
+		[Range(0, 1000)]
+		[Display(Name = "Chop: price within (pts) of EMA", Order = 7, GroupName = "Warnings")]
+		public double ChopDistance { get; set; }
+
+		[Range(0, 1000)]
+		[Display(Name = "Chop: EMA moved <= (pts) in window", Order = 8, GroupName = "Warnings")]
+		public double ChopSlope { get; set; }
+
+		[Range(0, 120)]
+		[Display(Name = "Chop: hold after last hit (minutes)", Order = 9, GroupName = "Warnings")]
+		public int ChopHoldMinutes { get; set; }
 		#endregion
 	}
 }

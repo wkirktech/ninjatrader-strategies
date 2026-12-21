@@ -2,6 +2,7 @@
 using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Windows.Media;
 using System.Windows.Threading;
 using System.Xml.Serialization;
 using NinjaTrader.Gui;
@@ -37,11 +38,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 				EdgeZonePercent = 20;
 				PauseWhileMouseOver = true;
 				ShowLabel = false;
+				RecolorPriceLine = true;
+				PriceLineBrush = Brushes.Yellow;
+				PriceLineTextBrush = Brushes.Black;
 			}
 			else if (State == State.Historical)
 			{
 				if (ChartControl != null)
+				{
 					ChartControl.Dispatcher.InvokeAsync(StartTimer);
+					ChartControl.Dispatcher.InvokeAsync(ApplyPriceLineColor);
+				}
 			}
 			else if (State == State.Terminated)
 			{
@@ -60,6 +67,29 @@ namespace NinjaTrader.NinjaScript.Indicators
 		protected override void OnRender(ChartControl chartControl, ChartScale chartScale)
 		{
 			scale = chartScale;
+		}
+
+		// The chart's last-price line and its marker on the price axis share the bars' Price Marker background.
+		// When that is black on a black chart the line is invisible, so paint it a visible colour.
+		private void ApplyPriceLineColor()
+		{
+			try
+			{
+				if (!RecolorPriceLine || ChartBars == null || ChartBars.Properties == null || ChartBars.Properties.PriceMarker == null)
+					return;
+				PriceMarker pm = ChartBars.Properties.PriceMarker;
+				Brush bg = PriceLineBrush.Clone(); bg.Freeze();
+				Brush fg = PriceLineTextBrush.Clone(); fg.Freeze();
+				pm.Background = bg;
+				pm.Foreground = fg;
+				pm.ShowLastPriceLine = true;
+				if (ChartControl != null)
+					ChartControl.InvalidateVisual();
+			}
+			catch (Exception ex)
+			{
+				Print("AutoCenterPrice price line: " + ex.Message);
+			}
 		}
 
 		private void StartTimer()
@@ -120,6 +150,31 @@ namespace NinjaTrader.NinjaScript.Indicators
 		#region Properties
 		[Display(Name = "Show label", Description = "Show the indicator's name in the chart's top-left label area.", Order = 99, GroupName = "Parameters")]
 		public bool ShowLabel { get; set; }
+
+		[Display(Name = "Recolor price line", Description = "Paint the chart's last-price line and price-axis marker in the colours below.", GroupName = "Price line", Order = 0)]
+		public bool RecolorPriceLine { get; set; }
+
+		[XmlIgnore]
+		[Display(Name = "Price line colour", GroupName = "Price line", Order = 1)]
+		public Brush PriceLineBrush { get; set; }
+
+		[Browsable(false)]
+		public string PriceLineBrushSerialize
+		{
+			get { return Serialize.BrushToString(PriceLineBrush); }
+			set { PriceLineBrush = Serialize.StringToBrush(value); }
+		}
+
+		[XmlIgnore]
+		[Display(Name = "Price marker text colour", GroupName = "Price line", Order = 2)]
+		public Brush PriceLineTextBrush { get; set; }
+
+		[Browsable(false)]
+		public string PriceLineTextBrushSerialize
+		{
+			get { return Serialize.BrushToString(PriceLineTextBrush); }
+			set { PriceLineTextBrush = Serialize.StringToBrush(value); }
+		}
 
 		[NinjaScriptProperty]
 		[Display(Name = "Enabled", Description = "Turn the re-centring on or off.", GroupName = "Parameters", Order = 0)]
