@@ -48,8 +48,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private static readonly Exch[] Exchanges =
 		{
 			new Exch { Name = "Tokyo", Zone = 2, S = new[] { 540, 690, 750, 930 } },        // 09:00-11:30, 12:30-15:30
-			new Exch { Name = "Hong Kong", Zone = 3, S = new[] { 570, 720, 780, 960 } },    // 09:30-12:00, 13:00-16:00
-			new Exch { Name = "Shanghai", Zone = 3, S = new[] { 570, 690, 780, 900 } },     // 09:30-11:30, 13:00-15:00
+			// 12-21 (user): one line for Hong Kong + Shanghai (same clock; HK's 09:30-12:00 / 13:00-16:00 covers Shanghai's 09:30-11:30 / 13:00-15:00)
+			new Exch { Name = "HK/China", Zone = 3, S = new[] { 570, 720, 780, 960 } },
 			new Exch { Name = "London", Zone = 1, S = new[] { 480, 990 } },                 // 08:00-16:30
 			new Exch { Name = "New York", Zone = 0, S = new[] { 570, 960 } },               // 09:30-16:00 (pre-market from 04:00)
 		};
