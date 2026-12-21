@@ -7,6 +7,7 @@ Automated trading strategies for [NinjaTrader 8](https://ninjatrader.com/), writ
 | [EmaRejectionExecution](Strategies/EmaRejectionExecution.cs) | Detects price rejecting (or bouncing off) an EMA with lower-high / higher-low structure, then works a limit order that rides the EMA, with an on-chart dashboard and an AUTO on/off switch. |
 | [DeltaConfluence](Indicators/DeltaConfluence.cs) (indicator) | Cumulative delta candles with EMAs, delta swing structure and price/delta divergence; optional per-bar CSV logger for offline backtests. |
 | [BarLogger](Indicators/BarLogger.cs) (indicator) | Writes every closed bar of a chart (OHLCV, US Eastern time) to one CSV, for long-history research such as daily-bias tests. |
+| [KeyEmas](Indicators/KeyEmas.cs) (indicator) | EMA 55 thick teal, amber while flat (the chop magnet, same flat test as WorldSessions), EMA 200 2 px lavender, 55 / 200 tags at the right edge. Replaced the two plain EMAs on the 377 chart 12-21. |
 | [WorldSessions](Indicators/WorldSessions.cs) (indicator) | Small corner box: the trading-session phase now (NY / Europe / Asia morning, lunch, afternoon), ET + PT time, the next phase, and price vs the Globex VWAP, the EMA and the opening range. |
 
 > **Disclaimer:** this is personal project code shared for educational and portfolio purposes. It is not financial advice. Futures trading carries substantial risk of loss. Test in a simulation account first.
@@ -123,7 +124,7 @@ Each rule is evaluated in its exchange's own time zone, so the weeks when the US
 
 **Warnings (2026-12-21)**, under the phase, turning the title and accent bar amber or red. Awareness only, never a block (the 11-09 study, `analysis/research/2026-11-09_chop_tf.md`, found an EMA-cross chop flag does not separate good from bad entries):
 - **LUNCH**: weekdays 11:30-13:30 ET (the trading rule's low-volume window, wider than the NY Lunch phase).
-- **CHOP, EMA 55 magnet**: over the last 30 min of chart bars, closes crossed the EMA 55 at least 4 times, price is within 20 pts of it and the EMA moved at most 10 pts (flat). Held 5 min after the last hit, off 09:30-09:45 ET. Tuned on NQ 377-tick 2026-10-05 to 12-21: on about 8% of RTH minutes (max 21% a day). Without the flat-EMA condition it fires most of the day. On 12-21 it switched on at 13:19 ET. Tuned for 377-tick; on 5-min bars it fires less often.
+- **CHOP, EMA 55 magnet**: over the last 30 min of chart bars, closes crossed the EMA 55 at least 2 times, price is within 20 pts of it and the EMA moved at most 10 pts (flat). Held 10 min after the last hit, off 09:30-09:45 ET. Tuned on NQ 377-tick 2026-10-05 to 12-21: on about 14% of RTH bars (4 crosses: 13%, but it dropped out while price still hugged the flat EMA). Without the flat-EMA condition it fires most of the day. On 12-21 it switched on at 13:19 ET. Click the box to collapse it to the headline + ET/PT time. Tuned for 377-tick; on 5-min bars it fires less often.
 - **Range row**: position in today's RTH range after 10:30 ET; amber MID (equilibrium) in the middle 50%.
 
 The same names and rules live in Python in the analytics repo (`market_sessions.py`), which tags trade cards and trade logs; keep the two in step.

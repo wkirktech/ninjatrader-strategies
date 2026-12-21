@@ -28,3 +28,4 @@
 !/Indicators/HourWickLevels.cs
 !/Indicators/SessionVwapBands.cs
 !/Indicators/WorldSessions.cs
+!/Indicators/KeyEmas.cs
