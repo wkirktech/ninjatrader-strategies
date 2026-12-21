@@ -7,6 +7,7 @@ Automated trading strategies for [NinjaTrader 8](https://ninjatrader.com/), writ
 | [EmaRejectionExecution](Strategies/EmaRejectionExecution.cs) | Detects price rejecting (or bouncing off) an EMA with lower-high / higher-low structure, then works a limit order that rides the EMA, with an on-chart dashboard and an AUTO on/off switch. |
 | [DeltaConfluence](Indicators/DeltaConfluence.cs) (indicator) | Cumulative delta candles with EMAs, delta swing structure and price/delta divergence; optional per-bar CSV logger for offline backtests. |
 | [BarLogger](Indicators/BarLogger.cs) (indicator) | Writes every closed bar of a chart (OHLCV, US Eastern time) to one CSV, for long-history research such as daily-bias tests. |
+| [WorldSessions](Indicators/WorldSessions.cs) (indicator) | Small corner box: the trading-session phase now (NY / Europe / Asia morning, lunch, afternoon), ET + PT time, the next phase, local time and open/lunch/closed for Tokyo, HK/China, London and New York, and price vs the Globex VWAP, the EMA and the opening range. |
 
 > **Disclaimer:** this is personal project code shared for educational and portfolio purposes. It is not financial advice. Futures trading carries substantial risk of loss. Test in a simulation account first.
 
@@ -103,6 +104,28 @@ Writes every closed bar of the chart's series to `Documents\NinjaTrader 8\analys
 
 - Use the continuous contract `NQ ##-##` with *Merge policy: Merge back adjusted* (Tools > Options > Market data), or every roll shows up as a fake gap.
 - Set *Days to load* on the data series to the history wanted (e.g. 10 years daily, 3 years 1-minute). The output window prints the bar count and date range once loading finishes.
+
+## WorldSessions (indicator)
+
+One mostly transparent box in a chart corner (top right by default) that names the session phase we are in:
+
+| Phase | Rule (exchange time) | ET (winter) |
+|---|---|---|
+| Globex Open | after the 18:00 ET reopen, until Tokyo opens | 18:00-19:00 |
+| Asia Morning | Tokyo 09:00-11:30 JST | 19:00-21:30 |
+| Asia Lunch | Tokyo's break (11:30 JST) until Hong Kong and Shanghai reopen (13:00 local) | 21:30-00:00 |
+| Asia Afternoon | Hong Kong 13:00-16:00 HKT | 00:00-03:00 |
+| Pre-London | Hong Kong closed, London not open (rarely: HK's close meets the London open) | - |
+| Europe Morning / Lunch | London 08:00-12:00 / 12:00-13:00 GMT | 03:00-07:00 / 07:00-08:00 |
+| Europe Afternoon / NY Pre-Market | London 13:00 GMT until the NY open | 08:00-09:30 |
+| NY Morning / Lunch / Afternoon | 09:30-12:00 / 12:00-13:30 / 13:30-16:00 ET | same |
+| NY After Hours / CME Break | 16:00-17:00 / 17:00-18:00 ET | same |
+
+Each rule is evaluated in its exchange's own time zone, so the weeks when the US and Europe change clocks on different dates come out right. The clock is NinjaTrader's, so Playback shows the replay time. Below that, local time and status (open / lunch / pre-market / closed) for Tokyo, HK/China (one line: Hong Kong's hours cover Shanghai's), London and New York. Then (from the GFX2 dashboard idea): price vs the Globex VWAP (resets at 18:00 ET), vs the EMA (50 chart bars by default), and the trend against the 09:30:00-09:30:30 ET opening range (green = above the range and both lines, white = mixed, grey = inside). Settings: corner, opacity, font size, distance from the edge, exchange clocks on/off, EMA period, opening-range times. The EMA is on the chart's own bars, so it differs between a 377-tick and a 5-minute chart; the VWAP and the trend row do not.
+
+The same names and rules live in Python in the analytics repo (`market_sessions.py`), which tags trade cards and trade logs; keep the two in step.
+
+Save NinjaScript files with Windows (CRLF) line endings: with mixed endings NinjaTrader does not find its generated-code region and appends a second one on the next compile (CS0111 / CS0102 errors).
 
 ## Agents
 
