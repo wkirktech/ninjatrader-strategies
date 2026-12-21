@@ -319,8 +319,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (lunch || chop)
 			{
 				rows.Add(Tuple.Create(" ", -1));
-				if (chop) rows.Add(Tuple.Create("⚠ CHOP   EMA " + ChopEmaPeriod + " magnet " + chopX + "x/" + ChopMinutes + "m" + (mid ? " · mid-range" : ""), 1));
-				if (lunch) rows.Add(Tuple.Create("⚠ LUNCH  low volume until " + (LunchEndEt / 100) + ":" + (LunchEndEt % 100).ToString("00") + " ET", 4));
+				if (chop) rows.Add(Tuple.Create("⚠ CHOP   EMA " + ChopEmaPeriod + " magnet", 1));
+				if (lunch) rows.Add(Tuple.Create("⚠ LUNCH  low vol to " + (LunchEndEt / 100) + ":" + (LunchEndEt % 100).ToString("00"), 4));
 			}
 			if (ShowClocks)
 			{
@@ -346,7 +346,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (rp >= 0)
 			{
 				if (!(ShowContext && ctxReady)) rows.Add(Tuple.Create(" ", -1));
-				rows.Add(Tuple.Create("Range    " + (rp * 100).ToString("0") + "%  " + (mid ? "MID (equilibrium)" : rp > 0.75 ? "top quarter" : "bottom quarter"), mid ? 4 : 2));
+				rows.Add(Tuple.Create("Range    " + (rp * 100).ToString("0") + "%  " + (mid ? "MID" : rp > 0.75 ? "top" : "bottom"), mid ? 4 : 2));
 			}
 
 			var fac = NinjaTrader.Core.Globals.DirectWriteFactory;
