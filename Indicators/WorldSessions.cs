@@ -107,8 +107,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 		// warnings (2026-12-21, user: traded chop around a flat EMA 55 at 13:19 ET, lunch). Awareness only: the 11-09 study
 		// (research/2026-11-09_chop_tf.md) found an EMA-cross flag doesn't separate good from bad entries, so it never blocks.
 		// CHOP tuned on 377t NQ 2026-10-05..12-21 (scratch tune_chop.py): over the last ChopMinutes, closes crossed the EMA
-		// >= ChopCrosses times, price within ChopDistance pts of it and the EMA moved <= ChopSlope pts (flat). ~8% of RTH
-		// minutes, max 21% a day; fired 13:19-14:14 ET on 12-21. Held ChopHoldMinutes after the last hit; off 09:30-09:45 ET.
+		// >= ChopCrosses times, price within ChopDistance pts of it and the EMA moved <= ChopSlope pts (flat). Defaults 2 / 20 / 10:
+		// ~14% of RTH bars (4 crosses: ~13%, but it dropped out mid-chop); on 13:19 ET to the close of the 12-21 chop. Held ChopHoldMinutes after the last hit; off 09:30-09:45 ET.
 		private EMA chopEma;
 		private readonly System.Collections.Generic.List<DateTime> cTime = new System.Collections.Generic.List<DateTime>();
 		private readonly System.Collections.Generic.List<int> cSide = new System.Collections.Generic.List<int>(), cCross = new System.Collections.Generic.List<int>();
@@ -145,10 +145,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 				LunchEndEt = 1330;
 				ChopEmaPeriod = 55;
 				ChopMinutes = 30;
-				ChopCrosses = 4;
+				ChopCrosses = 2;   // 12-21 pm: was 4; went quiet while price still hugged a flat EMA (14:33 ET)
 				ChopDistance = 20;
 				ChopSlope = 10;
-				ChopHoldMinutes = 5;
+				ChopHoldMinutes = 10;
 			}
 			else if (State == State.Configure)
 			{
