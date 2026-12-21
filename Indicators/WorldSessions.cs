@@ -141,6 +141,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				OrEndEt = 93030;
 				ShowClocks = true;
 				ShowWarnings = true;
+				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
 				ChopEmaPeriod = 55;
@@ -348,8 +349,14 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 			if (ShowClocks)
 			{
+				// 12-21 (user): drop an exchange that has been closed for over HideClosedMinutes (New York always stays)
+				var now = ExchangeStatus(utc);
+				var before = ExchangeStatus(utc.AddMinutes(-HideClosedMinutes));
+				var shown = new System.Collections.Generic.List<Tuple<string, string, string>>();
+				for (int k = 0; k < now.Count; k++)
+					if (now[k].Item1 == "New York" || HideClosedMinutes <= 0 || now[k].Item3 != "closed" || before[k].Item3 != "closed") shown.Add(now[k]);
 				rows.Add(Tuple.Create(" ", -1));
-				foreach (var c in ExchangeStatus(utc))
+				foreach (var c in shown)
 					rows.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
 						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
 			}
@@ -477,6 +484,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Show exchange clocks", Order = 6, GroupName = "Box")]
 		public bool ShowClocks { get; set; }
+
+		[Range(0, 1440)]
+		[Display(Name = "Hide exchanges closed longer than (min)", Description = "0 = always show every clock. New York always shows.", Order = 8, GroupName = "Box")]
+		public int HideClosedMinutes { get; set; }
 
 		[Display(Name = "Collapsed (or click the box)", Description = "Headline + ET/PT time only. Click the box on the chart to toggle; Ctrl+S the workspace to keep it.", Order = 7, GroupName = "Box")]
 		public bool Collapsed { get; set; }
