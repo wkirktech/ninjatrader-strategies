@@ -123,6 +123,11 @@ One mostly transparent box in a chart corner (top right by default) that names t
 
 Each rule is evaluated in its exchange's own time zone, so the weeks when the US and Europe change clocks on different dates come out right. The clock is NinjaTrader's, so Playback shows the replay time. Below that, local time and status (open / lunch / pre-market / closed) for Tokyo, HK/China (one line: Hong Kong's hours cover Shanghai's), London and New York. Then (from the GFX2 dashboard idea): price vs the Globex VWAP (resets at 18:00 ET), vs the EMA (50 chart bars by default), and the trend against the 09:30:00-09:30:30 ET opening range (green = above the range and both lines, white = mixed, grey = inside). Settings: corner, opacity, font size, distance from the edge, exchange clocks on/off, EMA period, opening-range times. The EMA is on the chart's own bars, so it differs between a 377-tick and a 5-minute chart; the VWAP and the trend row do not.
 
+**Warnings (2026-12-21)**, under the phase, turning the title and accent bar amber or red. Awareness only, never a block (the 11-09 study, `analysis/research/2026-11-09_chop_tf.md`, found an EMA-cross chop flag does not separate good from bad entries):
+- **LUNCH**: weekdays 11:30-13:30 ET (the trading rule's low-volume window, wider than the NY Lunch phase).
+- **CHOP, EMA 55 magnet**: over the last 30 min of chart bars, closes crossed the EMA 55 at least 4 times, price is within 20 pts of it and the EMA moved at most 10 pts (flat). Held 5 min after the last hit, off 09:30-09:45 ET. Tuned on NQ 377-tick 2026-10-05 to 12-21: on about 8% of RTH minutes (max 21% a day). Without the flat-EMA condition it fires most of the day. On 12-21 it switched on at 13:19 ET. Tuned for 377-tick; on 5-min bars it fires less often.
+- **Range row**: position in today's RTH range after 10:30 ET; amber MID (equilibrium) in the middle 50%.
+
 The same names and rules live in Python in the analytics repo (`market_sessions.py`), which tags trade cards and trade logs; keep the two in step.
 
 Save NinjaScript files with Windows (CRLF) line endings: with mixed endings NinjaTrader does not find its generated-code region and appends a second one on the next compile (CS0111 / CS0102 errors).
