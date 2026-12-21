@@ -317,6 +317,42 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 		}
 
+		// Exchange clock rows, rebuilt once a minute. 12-21 (user): an exchange closed for over HideClosedMinutes is dropped
+		// (New York always stays); while dropped, it comes back as an amber "opens in Xm" heads-up in the hour before it opens.
+		private int clockMinute = -1;
+		private System.Collections.Generic.List<Tuple<string, int>> clockRows = new System.Collections.Generic.List<Tuple<string, int>>();
+		private System.Collections.Generic.List<Tuple<string, int>> ClockRows(DateTime utc)
+		{
+			int minute = (int)(utc.Ticks / TimeSpan.TicksPerMinute);
+			if (minute == clockMinute) return clockRows;
+			clockMinute = minute;
+			var rowsOut = new System.Collections.Generic.List<Tuple<string, int>>();
+			var now = ExchangeStatus(utc);
+			var before = ExchangeStatus(utc.AddMinutes(-HideClosedMinutes));
+			int ahead = 60;
+			var future = new System.Collections.Generic.List<System.Collections.Generic.List<Tuple<string, string, string>>>();
+			for (int m = 1; m <= ahead; m++) future.Add(ExchangeStatus(utc.AddMinutes(m)));
+			for (int k = 0; k < now.Count; k++)
+			{
+				var c = now[k];
+				bool hidden = c.Item1 != "New York" && HideClosedMinutes > 0 && c.Item3 == "closed" && before[k].Item3 == "closed";
+				if (!hidden)
+				{
+					rowsOut.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
+						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
+					continue;
+				}
+				for (int m = 1; m <= future.Count; m++)
+					if (future[m - 1][k].Item3 == "open")
+					{
+						rowsOut.Add(Tuple.Create(c.Item1.PadRight(10) + "opens in " + m + "m", 4));
+						break;
+					}
+			}
+			clockRows = rowsOut;
+			return clockRows;
+		}
+
 		private static System.Windows.Media.Color Accent(string p)
 		{
 			if (p.StartsWith("NY")) return System.Windows.Media.Color.FromRgb(240, 160, 60);
@@ -349,16 +385,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 			if (ShowClocks)
 			{
-				// 12-21 (user): drop an exchange that has been closed for over HideClosedMinutes (New York always stays)
-				var now = ExchangeStatus(utc);
-				var before = ExchangeStatus(utc.AddMinutes(-HideClosedMinutes));
-				var shown = new System.Collections.Generic.List<Tuple<string, string, string>>();
-				for (int k = 0; k < now.Count; k++)
-					if (now[k].Item1 == "New York" || HideClosedMinutes <= 0 || now[k].Item3 != "closed" || before[k].Item3 != "closed") shown.Add(now[k]);
 				rows.Add(Tuple.Create(" ", -1));
-				foreach (var c in shown)
-					rows.Add(Tuple.Create(c.Item1.PadRight(10) + c.Item2 + "  " + c.Item3,
-						c.Item3 == "open" ? 0 : c.Item3 == "lunch" ? 4 : c.Item3 == "pre-market" ? 5 : 3));
+				rows.AddRange(ClockRows(utc));
 			}
 			if (ShowContext && ctxReady)
 			{
