@@ -1,5 +1,6 @@
 // WorldSessions (2026-12-20, user): one small, mostly transparent box in a chart corner naming the trading-session
 // phase we are in (NY Morning / NY Lunch / NY Afternoon, Europe ..., Asia ...), the time in ET and PT, and the next phase.
+// Context rows (from GFX2): price vs the Globex VWAP (18:00 ET reset), vs the EMA, and the 09:30:00-09:30:30 ET opening-range trend.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
 // Clock = NinjaTrader's (Core.Globals.Now), so Playback shows the replay time. Draws nothing on the price scale.
@@ -10,6 +11,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Xml.Serialization;
+using NinjaTrader.Data;
 using NinjaTrader.Gui;
 using NinjaTrader.Gui.Chart;
 using NinjaTrader.NinjaScript;
@@ -42,6 +44,13 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private string cacheNow = "", cacheNext = "";
 		private DateTime cacheUtc;
 
+		// context rows (2026-12-20, user: what GFX2 shows) -- Globex VWAP, EMA, opening-range trend
+		private EMA ema;
+		private double vCumPV, vCumV, vBarPV, vBarV;
+		private DateTime vSession = DateTime.MinValue;
+		private double ctxClose, ctxVwap, ctxEma, orH, orL, orHToday, orLToday;
+		private bool ctxReady;
+
 		protected override void OnStateChange()
 		{
 			if (State == State.SetDefaults)
@@ -59,6 +68,18 @@ namespace NinjaTrader.NinjaScript.Indicators
 				FontSize = 12;
 				ShowNext = true;
 				OffsetY = 30;
+				ShowContext = true;
+				EmaPeriod = 50;
+				OrStartEt = 93000;
+				OrEndEt = 93030;
+			}
+			else if (State == State.Configure)
+			{
+				if (ShowContext) AddDataSeries(BarsPeriodType.Second, 30);   // opening range, like GFX2
+			}
+			else if (State == State.DataLoaded)
+			{
+				if (ShowContext) ema = EMA(Closes[0], EmaPeriod);
 			}
 			else if (State == State.Historical)
 			{
@@ -77,7 +98,44 @@ namespace NinjaTrader.NinjaScript.Indicators
 			}
 		}
 
-		protected override void OnBarUpdate() { }
+		private static DateTime ToEt(DateTime chartTime)
+		{
+			return TimeZoneInfo.ConvertTime(DateTime.SpecifyKind(chartTime, DateTimeKind.Unspecified), NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo, TzNy);
+		}
+
+		protected override void OnBarUpdate()
+		{
+			if (!ShowContext) return;
+			if (BarsInProgress == 1)
+			{
+				// GFX2's opening range, in ET: the 30-s bar(s) ending inside (OrStartEt, OrEndEt]; kept until the next open
+				if (CurrentBars[1] < 1) return;
+				int t0 = ToTime(ToEt(Times[1][0])), t1 = ToTime(ToEt(Times[1][1]));
+				bool in0 = t0 > OrStartEt && t0 <= OrEndEt, in1 = t1 > OrStartEt && t1 <= OrEndEt;
+				if (in0)
+				{
+					if (!in1) { orHToday = Highs[1][0]; orLToday = Lows[1][0]; }
+					else { orHToday = Math.Max(orHToday, Highs[1][0]); orLToday = Math.Min(orLToday, Lows[1][0]); }
+				}
+				else if (in1) { orH = orHToday; orL = orLToday; }
+				return;
+			}
+			if (BarsInProgress != 0 || CurrentBars[0] < 1) return;
+			// Globex VWAP: resets at the 18:00 ET reopen (GFX2 reset at the chart's midnight = 03:00 ET here)
+			DateTime et = ToEt(Time[0]);
+			DateTime sess = et.Hour >= 18 ? et.Date.AddDays(1) : et.Date;
+			if (IsFirstTickOfBar)
+			{
+				vCumPV += vBarPV; vCumV += vBarV; vBarPV = 0; vBarV = 0;   // commit the bar that just closed
+				if (sess != vSession) { vCumPV = 0; vCumV = 0; vSession = sess; }
+			}
+			vBarPV = (High[0] + Low[0] + Close[0]) / 3.0 * Volume[0];
+			vBarV = Volume[0];
+			ctxVwap = vCumV + vBarV > 0 ? (vCumPV + vBarPV) / (vCumV + vBarV) : 0;
+			ctxEma = CurrentBars[0] >= EmaPeriod ? ema[0] : 0;
+			ctxClose = Close[0];
+			ctxReady = true;
+		}
 
 		/// <summary>Session phase at a UTC moment (same rules as market_sessions.phase).</summary>
 		public static string PhaseAt(DateTime utc)
@@ -149,6 +207,21 @@ namespace NinjaTrader.NinjaScript.Indicators
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
 			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT", l3 = ShowNext ? cacheNext : "";
+			// context rows: text + colour (0 green, 1 red, 2 white, 3 grey)
+			var rows = new System.Collections.Generic.List<Tuple<string, int>>();
+			if (ShowContext && ctxReady)
+			{
+				double c = ctxClose;
+				bool aV = ctxVwap > 0 && c > ctxVwap, aE = ctxEma > 0 && c > ctxEma;
+				if (ctxVwap > 0) rows.Add(Tuple.Create("VWAP     " + (aV ? "\u25B2 Above  " : "\u25BC Below  ") + (c - ctxVwap).ToString("+0;-0"), aV ? 0 : 1));
+				if (ctxEma > 0) rows.Add(Tuple.Create("EMA " + EmaPeriod + "   " + (aE ? "\u25B2 Above  " : "\u25BC Below  ") + (c - ctxEma).ToString("+0;-0"), aE ? 0 : 1));
+				string tr; int tc;
+				if (orH <= 0 || orL <= 0) { tr = "NEUTRAL (no OR yet)"; tc = 3; }
+				else if (c > orH) { tr = "BULLISH"; tc = aE && aV ? 0 : 2; }
+				else if (c < orL) { tr = "BEARISH"; tc = !aE && !aV ? 1 : 2; }
+				else { tr = "NEUTRAL (inside OR)"; tc = 3; }
+				rows.Add(Tuple.Create("Trend    " + tr, tc));
+			}
 
 			var fac = NinjaTrader.Core.Globals.DirectWriteFactory;
 			using (var fBig = new SharpDX.DirectWrite.TextFormat(fac, "Segoe UI", SharpDX.DirectWrite.FontWeight.SemiBold, SharpDX.DirectWrite.FontStyle.Normal, FontSize + 1))
@@ -156,10 +229,16 @@ namespace NinjaTrader.NinjaScript.Indicators
 			using (var t1 = new SharpDX.DirectWrite.TextLayout(fac, l1, fBig, 600, 50))
 			using (var t2 = new SharpDX.DirectWrite.TextLayout(fac, l2, fSmall, 600, 50))
 			using (var t3 = new SharpDX.DirectWrite.TextLayout(fac, l3, fSmall, 600, 50))
+			using (var fRow = new SharpDX.DirectWrite.TextFormat(fac, "Consolas", FontSize - 2))
 			{
-				float pad = 8, gap = 2, accentW = 3;
-				float w = Math.Max(t1.Metrics.Width, Math.Max(t2.Metrics.Width, l3.Length > 0 ? t3.Metrics.Width : 0)) + pad * 2 + accentW + 4;
-				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + pad * 2;
+				var rl = new System.Collections.Generic.List<SharpDX.DirectWrite.TextLayout>();
+				foreach (var r in rows) rl.Add(new SharpDX.DirectWrite.TextLayout(fac, r.Item1, fRow, 600, 50));
+				float pad = 8, gap = 2, accentW = 3, sep = rl.Count > 0 ? 7 : 0;
+				float tw = Math.Max(t1.Metrics.Width, Math.Max(t2.Metrics.Width, l3.Length > 0 ? t3.Metrics.Width : 0));
+				float rh = 0;
+				foreach (var t in rl) { tw = Math.Max(tw, t.Metrics.Width); rh += t.Metrics.Height + gap; }
+				float w = tw + pad * 2 + accentW + 4;
+				float h = t1.Metrics.Height + gap + t2.Metrics.Height + (l3.Length > 0 ? gap + t3.Metrics.Height : 0) + sep + rh + pad * 2;
 				float margin = 10;
 				bool right = Corner == BoxCorner.TopRight || Corner == BoxCorner.BottomRight, top = Corner == BoxCorner.TopRight || Corner == BoxCorner.TopLeft;
 				float x = right ? ChartPanel.X + ChartPanel.W - w - margin : ChartPanel.X + margin;
@@ -173,6 +252,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 				using (var bar = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(acc.R / 255f, acc.G / 255f, acc.B / 255f, 0.85f)))
 				using (var main = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.93f, 0.94f, 0.96f, 0.92f)))
 				using (var dim = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.80f, 0.82f, 0.86f, 0.70f)))
+				using (var up = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.35f, 0.85f, 0.45f, 0.95f)))
+				using (var dn = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.38f, 0.38f, 0.95f)))
+				using (var grey = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.60f, 0.62f, 0.66f, 0.85f)))
 				{
 					var rr = new SharpDX.Direct2D1.RoundedRectangle { Rect = new SharpDX.RectangleF(x, y, w, h), RadiusX = 6, RadiusY = 6 };
 					RenderTarget.FillRoundedRectangle(rr, bg);
@@ -181,9 +263,21 @@ namespace NinjaTrader.NinjaScript.Indicators
 					float tx = x + pad + accentW + 4, ty = y + pad;
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t1, main); ty += t1.Metrics.Height + gap;
 					RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t2, dim); ty += t2.Metrics.Height + gap;
-					if (l3.Length > 0) RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t3, dim);
+					if (l3.Length > 0) { RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), t3, dim); ty += t3.Metrics.Height + gap; }
+					if (rl.Count > 0)
+					{
+						RenderTarget.DrawLine(new SharpDX.Vector2(tx, ty + sep / 2 - 1), new SharpDX.Vector2(x + w - pad, ty + sep / 2 - 1), edge, 1f);
+						ty += sep;
+						for (int i = 0; i < rl.Count; i++)
+						{
+							int k = rows[i].Item2;
+							RenderTarget.DrawTextLayout(new SharpDX.Vector2(tx, ty), rl[i], k == 0 ? up : k == 1 ? dn : k == 2 ? main : grey);
+							ty += rl[i].Metrics.Height + gap;
+						}
+					}
 				}
 				RenderTarget.AntialiasMode = aa;
+				foreach (var t in rl) t.Dispose();
 			}
 		}
 
@@ -205,9 +299,79 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Range(0, 400)]
 		[Display(Name = "Distance from top/bottom (px)", Order = 5, GroupName = "Box")]
 		public int OffsetY { get; set; }
+
+		[Display(Name = "Show VWAP / EMA / trend rows", Order = 1, GroupName = "Context (GFX2)")]
+		public bool ShowContext { get; set; }
+
+		[Range(2, 500)]
+		[Display(Name = "EMA period (chart bars)", Order = 2, GroupName = "Context (GFX2)")]
+		public int EmaPeriod { get; set; }
+
+		[Display(Name = "Opening range start, ET (HHMMSS)", Order = 3, GroupName = "Context (GFX2)")]
+		public int OrStartEt { get; set; }
+
+		[Display(Name = "Opening range end, ET (HHMMSS)", Order = 4, GroupName = "Context (GFX2)")]
+		public int OrEndEt { get; set; }
 		#endregion
 	}
 }
+
+#region NinjaScript generated code. Neither change nor remove.
+
+namespace NinjaTrader.NinjaScript.Indicators
+{
+	public partial class Indicator : NinjaTrader.Gui.NinjaScript.IndicatorRenderBase
+	{
+		private WorldSessions[] cacheWorldSessions;
+		public WorldSessions WorldSessions()
+		{
+			return WorldSessions(Input);
+		}
+
+		public WorldSessions WorldSessions(ISeries<double> input)
+		{
+			if (cacheWorldSessions != null)
+				for (int idx = 0; idx < cacheWorldSessions.Length; idx++)
+					if (cacheWorldSessions[idx] != null &&  cacheWorldSessions[idx].EqualsInput(input))
+						return cacheWorldSessions[idx];
+			return CacheIndicator<WorldSessions>(new WorldSessions(), input, ref cacheWorldSessions);
+		}
+	}
+}
+
+namespace NinjaTrader.NinjaScript.MarketAnalyzerColumns
+{
+	public partial class MarketAnalyzerColumn : MarketAnalyzerColumnBase
+	{
+		public Indicators.WorldSessions WorldSessions()
+		{
+			return indicator.WorldSessions(Input);
+		}
+
+		public Indicators.WorldSessions WorldSessions(ISeries<double> input )
+		{
+			return indicator.WorldSessions(input);
+		}
+	}
+}
+
+namespace NinjaTrader.NinjaScript.Strategies
+{
+	public partial class Strategy : NinjaTrader.Gui.NinjaScript.StrategyRenderBase
+	{
+		public Indicators.WorldSessions WorldSessions()
+		{
+			return indicator.WorldSessions(Input);
+		}
+
+		public Indicators.WorldSessions WorldSessions(ISeries<double> input )
+		{
+			return indicator.WorldSessions(input);
+		}
+	}
+}
+
+#endregion
 
 #region NinjaScript generated code. Neither change nor remove.
 
