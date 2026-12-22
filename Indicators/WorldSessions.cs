@@ -261,8 +261,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		}
 		private double wClose;
 
-		// 12-21 (user): today's RTH range as fib-style levels, the same range the Range row measures. 0 / 100 = RTH low / high,
-		// 25-75 = the middle 50% (equilibrium chop, a payout-killer zone) lightly shaded, 50 = EQ. From the RTH open to the right edge.
+		// 12-21 (user): today's RTH range as fib retracement levels, the same range the Range row measures. 0 = RTH low,
+		// 100 = RTH high; 23.6 / 38.2 / 50 (EQ) / 61.8, and 76.4-78.6 shaded = "Sniper's Alley". From the RTH open to the right edge.
+		private static readonly double[] FibLv = { 0, 0.236, 0.382, 0.5, 0.618, 0.764, 0.786, 1 };
 		private void DrawRangeLevels(ChartControl cc, ChartScale cs)
 		{
 			if (!(rthHi > rthLo) || rthDate == DateTime.MinValue) return;
@@ -270,31 +271,33 @@ namespace NinjaTrader.NinjaScript.Indicators
 			float x0 = Math.Max(left, cc.GetXByTime(rthStart));
 			if (x0 >= right - 40) return;
 			double span = rthHi - rthLo;
-			Func<double, float> y = p => (float)cs.GetYByValue(p);
+			Func<double, float> y = p => (float)cs.GetYByValue(rthLo + span * p);
+			var ci = System.Globalization.CultureInfo.InvariantCulture;
 			var aa = RenderTarget.AntialiasMode;
 			RenderTarget.AntialiasMode = SharpDX.Direct2D1.AntialiasMode.Aliased;
-			using (var zone = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.06f)))
-			using (var edgeB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.75f, 0.78f, 0.84f, 0.55f)))
-			using (var qB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.45f)))
-			using (var midB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.85f)))
+			using (var alley = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.00f, 0.82f, 0.78f, 0.12f)))
+			using (var alleyB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.00f, 0.82f, 0.78f, 0.85f)))
+			using (var edgeB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.80f, 0.82f, 0.88f, 0.75f)))
+			using (var fibB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.65f)))
+			using (var midB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.95f)))
 			using (var dash = new SharpDX.Direct2D1.StrokeStyle(RenderTarget.Factory, new SharpDX.Direct2D1.StrokeStyleProperties { DashStyle = SharpDX.Direct2D1.DashStyle.Dash }))
 			using (var fac = new SharpDX.DirectWrite.Factory())
-			using (var f = new SharpDX.DirectWrite.TextFormat(fac, "Consolas", Math.Max(8, FontSize - 3)))
+			using (var f = new SharpDX.DirectWrite.TextFormat(fac, "Consolas", SharpDX.DirectWrite.FontWeight.SemiBold, SharpDX.DirectWrite.FontStyle.Normal, Math.Max(9, FontSize - 1)))
 			{
-				float y25 = y(rthLo + span * 0.25), y75 = y(rthLo + span * 0.75);
-				RenderTarget.FillRectangle(new SharpDX.RectangleF(x0, Math.Min(y25, y75), right - x0, Math.Abs(y25 - y75)), zone);
-				var lv = new[] { Tuple.Create(1.0, "RTH H"), Tuple.Create(0.75, "75%"), Tuple.Create(0.5, "50% EQ"), Tuple.Create(0.25, "25%"), Tuple.Create(0.0, "RTH L") };
-				foreach (var l in lv)
+				float ya = y(0.764), yb = y(0.786);
+				RenderTarget.FillRectangle(new SharpDX.RectangleF(x0, Math.Min(ya, yb), right - x0, Math.Max(1f, Math.Abs(ya - yb))), alley);
+				foreach (double l in FibLv)
 				{
-					double price = rthLo + span * l.Item1;
-					float yy = y(price);
+					float yy = y(l);
 					if (yy < ChartPanel.Y || yy > ChartPanel.Y + ChartPanel.H) continue;
-					bool edge = l.Item1 == 0 || l.Item1 == 1, mid = l.Item1 == 0.5;
-					var b = edge ? edgeB : mid ? midB : qB;
-					RenderTarget.DrawLine(new SharpDX.Vector2(x0, yy), new SharpDX.Vector2(right, yy), b, mid ? 1.5f : 1f, edge ? null : dash);
-					string txt = l.Item2 + " " + price.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-					using (var tl = new SharpDX.DirectWrite.TextLayout(fac, txt, f, 300, 20))
-						RenderTarget.DrawTextLayout(new SharpDX.Vector2(right - tl.Metrics.Width - 6, yy - tl.Metrics.Height - 1), tl, b);
+					bool edge = l == 0 || l == 1, mid = l == 0.5, sniper = l == 0.764 || l == 0.786;
+					var b = edge ? edgeB : sniper ? alleyB : mid ? midB : fibB;
+					RenderTarget.DrawLine(new SharpDX.Vector2(x0, yy), new SharpDX.Vector2(right, yy), b, mid ? 1.5f : 1f, edge || sniper ? null : dash);
+					if (l == 0.764) continue;   // one label for the band, on its 78.6 edge
+					string name = l == 0 ? "RTH L 0%" : l == 1 ? "RTH H 100%" : l == 0.5 ? "50% EQ" : l == 0.786 ? "SNIPER'S ALLEY 76.4-78.6%" : (l * 100).ToString("0.0", ci) + "%";
+					string txt = name + "  " + (rthLo + span * l).ToString("0.##", ci);
+					using (var tl = new SharpDX.DirectWrite.TextLayout(fac, txt, f, 400, 24))
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(right - tl.Metrics.Width - 8, (sniper ? Math.Min(ya, yb) : yy) - tl.Metrics.Height - 1), tl, b);
 				}
 			}
 			RenderTarget.AntialiasMode = aa;
@@ -627,7 +630,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Chop: hold after last hit (minutes)", Order = 9, GroupName = "Warnings")]
 		public int ChopHoldMinutes { get; set; }
 
-		[Display(Name = "Draw RTH range levels (0/25/50/75/100%)", Description = "Today's RTH high/low as fib-style levels, the range the Range row measures; the middle 50% (equilibrium) shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
+		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
 		public bool ShowRangeLevels { get; set; }
 		#endregion
 	}
