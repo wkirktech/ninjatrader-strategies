@@ -5,7 +5,8 @@
 // Warnings (12-21): LUNCH 11:30-13:30 ET and CHOP (EMA 55 magnet) under the phase; Range row = position in today's RTH range.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
-// Clock = NinjaTrader's (Core.Globals.Now), so Playback shows the replay time. Draws nothing on the price scale.
+// Clock = the replay clock (PlaybackAdapter.NowEst) while Playback is connected (12-21: Core.Globals.Now stayed on the wall
+// clock in Playback), else NinjaTrader's clock. The time row says REPLAY then. Draws nothing on the price scale.
 #region Using declarations
 using System;
 using System.ComponentModel;
@@ -289,9 +290,38 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Browsable(false), XmlIgnore]
 		public string SessionName { get { return PhaseAt(NowUtc()); } }
 
+		// Playback's own clock, US Eastern. Reflection, never a hard reference (NinjaTrader compiles every script into one assembly:
+		// an adapter API change must not break the whole build). Same member the bridge reads (NT8Bridge.Playback.cs).
+		private static System.Reflection.PropertyInfo replayNowEst;
+		private static bool replayResolved;
+		private static bool replayOn;   // the last NowUtc() came from the replay clock
+		private static DateTime? ReplayUtc()
+		{
+			try
+			{
+				var pc = NinjaTrader.Cbi.Connection.PlaybackConnection;
+				if (pc == null || pc.Status != NinjaTrader.Cbi.ConnectionStatus.Connected) return null;
+				if (!replayResolved)
+				{
+					replayResolved = true;
+					Type t = typeof(NinjaTrader.Cbi.Connection).Assembly.GetType("NinjaTrader.Adapter.PlaybackAdapter", false);
+					if (t != null)
+						replayNowEst = t.GetProperty("NowEst", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+				}
+				if (replayNowEst == null) return null;
+				DateTime est = (DateTime)replayNowEst.GetValue(null);
+				if (est.Year < 2000 || est.Year > 2090) return null;   // nothing loaded reads 2099-12-01
+				return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(est, DateTimeKind.Unspecified), TzNy);
+			}
+			catch { return null; }
+		}
+
 		private static DateTime NowUtc()
 		{
-			DateTime now = NinjaTrader.Core.Globals.Now;   // NinjaTrader's time zone (replay time under Playback)
+			DateTime? r = ReplayUtc();
+			replayOn = r.HasValue;
+			if (r.HasValue) return r.Value;
+			DateTime now = NinjaTrader.Core.Globals.Now;   // NinjaTrader's time zone
 			return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(now, DateTimeKind.Unspecified), NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo);
 		}
 
@@ -368,7 +398,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			DateTime utc = NowUtc();
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
-			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT", l3 = ShowNext ? cacheNext : "";
+			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT" + (replayOn ? "  REPLAY " + et.ToString("MM-dd") : ""), l3 = ShowNext ? cacheNext : "";
 			// rows: text + colour (0 green, 1 red, 2 white, 3 grey, 4 amber, 5 dim, -1 = separator line)
 			var rows = new System.Collections.Generic.List<Tuple<string, int>>();
 			// warnings first, right under the phase (12-21, user's payout-killer rules)
