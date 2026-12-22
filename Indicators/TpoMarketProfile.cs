@@ -651,7 +651,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				PriorHighlightGlobal = true;
 				PriorHighlightSingles = true;
 				HighlightTodayLevels = true;    // 12-21 (user): back on, but dashed + dimmer + labelled dPOC/dVAH/dVAL so it can't be mistaken for a prior level
-				TodayHighlightOpacity = 30;
+				TodayLevelsOpacity = 40;   // 12-21: 30 was a little faint (user)
 				TodayLevelsDashed = false;   // 12-21: dashed 10-px bands looked bad (user); solid + dimmer + labelled instead
 				HighlightIb = true;
 				HighlightRange = true;
@@ -3200,7 +3200,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			float bandOpacity = Math.Max(0, Math.Min(100, PriorHighlightOpacity)) / 100f;
 			dxBandVa = MakeBrush(PriorHighlightVaBrush, bandOpacity);
 			dxBandPoc = MakeBrush(PriorHighlightPocBrush, bandOpacity);
-			float todayOpacity = Math.Max(0, Math.Min(100, TodayHighlightOpacity)) / 100f;
+			float todayOpacity = Math.Max(0, Math.Min(100, TodayLevelsOpacity)) / 100f;
 			dxTodayVa = MakeBrush(PriorHighlightVaBrush, todayOpacity);
 			dxTodayPoc = MakeBrush(PriorHighlightPocBrush, todayOpacity);
 			dxBandSingle = MakeBrush(PriorHighlightSingleBrush, bandOpacity);
@@ -4618,7 +4618,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				line.IsLocked = true;
 				line.IgnoresUserInput = true;
 				line.Stroke = l.Today
-					? new Stroke(BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayHighlightOpacity)))
+					? new Stroke(BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayLevelsOpacity)))
 					: new Stroke(BandBrush(l.Kind), DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, PriorHighlightOpacity)));
 				line.IsPriceMarkerVisible = false;
 				bandDrawn[l.Tag] = l.Price;
@@ -5647,7 +5647,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Range(0, 100)]
 		[Display(Name = "Today's Levels Opacity %", Description = "Opacity of today's developing POC / VAH / VAL bands (the prior bands use Highlight Opacity %). Lower = dimmer, so today's bands read apart from the prior sessions' levels.", GroupName = "3. Profile - Core Levels", Order = 40)]
-		public int TodayHighlightOpacity { get; set; }
+		public int TodayLevelsOpacity { get; set; }
 
 		[Display(Name = "Today's Levels Dashed", Description = "Draw today's developing POC / VAH / VAL bands dashed (they still move); the prior sessions' bands stay solid.", GroupName = "3. Profile - Core Levels", Order = 41)]
 		public bool TodayLevelsDashed { get; set; }
