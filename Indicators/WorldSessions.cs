@@ -143,7 +143,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				OrEndEt = 93030;
 				ShowClocks = true;
 				ShowWarnings = true;
-				ShowRangeLevels = false;
+				ShowFibLevels = true;   // 12-21: on by default (user: same fibs on every chart)
 				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
@@ -439,7 +439,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			base.OnRender(chartControl, chartScale);
 			if (RenderTarget == null || ChartPanel == null) return;
-			if (ShowRangeLevels && ShowWarnings) DrawRangeLevels(chartControl, chartScale);
+			if (ShowFibLevels && ShowWarnings) DrawRangeLevels(chartControl, chartScale);
 			DateTime utc = NowUtc();
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
@@ -631,7 +631,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		public int ChopHoldMinutes { get; set; }
 
 		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
-		public bool ShowRangeLevels { get; set; }
+		public bool ShowFibLevels { get; set; }
 		#endregion
 	}
 }
