@@ -652,6 +652,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				PriorHighlightSingles = true;
 				HighlightTodayLevels = true;    // 12-21 (user): back on, but dashed + dimmer + labelled dPOC/dVAH/dVAL so it can't be mistaken for a prior level
 				TodayLevelsOpacity = 40;   // 12-21: 30 was a little faint (user)
+				BadBarPercent = 1.5;
 				TodayLevelsDashed = false;   // 12-21: dashed 10-px bands looked bad (user); solid + dimmer + labelled instead
 				HighlightIb = true;
 				HighlightRange = true;
@@ -1365,6 +1366,11 @@ namespace NinjaTrader.NinjaScript.Indicators
 			double volume = needVolume ? Volumes[1][0] : 0;
 
 			if (double.IsNaN(high) || double.IsNaN(low) || high < low)
+				return;
+
+			// 12-21: a 1-min bar wider than BadBarPercent of price is a bad print, not trading: after a Playback rewind the minute
+			// forming at load time came in as 25805.5-27137 (NQ 11-23, 1331 pts) and dragged today's VAH / VAL off by 100+ pts.
+			if (BadBarPercent > 0 && close > 0 && high - low > close * BadBarPercent / 100.0)
 				return;
 
 			// Most ticks trade inside the minute's range at the last price: nothing that is drawn changes, so
@@ -5651,6 +5657,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Today's Levels Dashed", Description = "Draw today's developing POC / VAH / VAL bands dashed (they still move); the prior sessions' bands stay solid.", GroupName = "3. Profile - Core Levels", Order = 41)]
 		public bool TodayLevelsDashed { get; set; }
+
+		[Range(0, 100)]
+		[Display(Name = "Skip 1-min bars wider than %", Description = "Ignore a 1-minute bar whose high-low range is wider than this % of price: a bad print (e.g. the minute forming when a chart reloads during Playback), not real trading. 0 = keep every bar.", GroupName = "3. Profile - Core Levels", Order = 42)]
+		public double BadBarPercent { get; set; }
 
 		[Display(Name = "Highlight Initial Balance", Description = "Also band the initial balance high and low (Initial Balance colour), half the width. Needs Highlight Prior Levels on.", GroupName = "3. Profile - Core Levels", Order = 36)]
 		public bool HighlightIb { get; set; }
