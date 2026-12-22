@@ -499,6 +499,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private SharpDX.Direct2D1.SolidColorBrush dxBandVolPoc;
 		private SharpDX.Direct2D1.SolidColorBrush dxBandVolVa;
 		private SharpDX.Direct2D1.SolidColorBrush dxBandSingle;
+		private SharpDX.Direct2D1.SolidColorBrush dxTodayVa, dxTodayPoc;
 		private bool drawingBanded;
 		private static readonly int[] BandLevels = { LvPoc, LvVah, LvVal };
 
@@ -510,6 +511,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			public double Price;
 			public int Kind;   // BandPoc, BandVa, BandSingle, BandIb, BandHigh or BandLow
 			public bool Thin;  // today's developing levels: half the width
+			public bool Today; // 12-21: today's POC / VAH / VAL: full width, own opacity, dashed, labelled (dPOC / dVAH / dVAL)
+			public string Label;
 		}
 		private const int BandPoc = 0;
 		private const int BandVa = 1;
@@ -646,7 +649,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 				PriorHighlightPocBrush = Brushes.Yellow;
 				PriorHighlightGlobal = true;
 				PriorHighlightSingles = true;
-				HighlightToday = false;   // the developing POC slides with price and reads like a level (2026-11-24)
+				HighlightToday = true;    // 12-21 (user): back on, but dashed + dimmer + labelled dPOC/dVAH/dVAL so it can't be mistaken for a prior level
+				TodayHighlightOpacity = 30;
+				TodayHighlightDashed = true;
 				HighlightIb = true;
 				HighlightRange = true;
 				HighlightVolume = true;
@@ -3194,6 +3199,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 			float bandOpacity = Math.Max(0, Math.Min(100, PriorHighlightOpacity)) / 100f;
 			dxBandVa = MakeBrush(PriorHighlightVaBrush, bandOpacity);
 			dxBandPoc = MakeBrush(PriorHighlightPocBrush, bandOpacity);
+			float todayOpacity = Math.Max(0, Math.Min(100, TodayHighlightOpacity)) / 100f;
+			dxTodayVa = MakeBrush(PriorHighlightVaBrush, todayOpacity);
+			dxTodayPoc = MakeBrush(PriorHighlightPocBrush, todayOpacity);
 			dxBandSingle = MakeBrush(PriorHighlightSingleBrush, bandOpacity);
 			dxBandIb = MakeBrush(InitialBalanceBrush, bandOpacity);
 			dxBandHigh = MakeBrush(PriorHighBrush, bandOpacity);
@@ -3289,6 +3297,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			DisposeBrush(ref dxGapArea);
 			DisposeBrush(ref dxBandVa);
 			DisposeBrush(ref dxBandPoc);
+			DisposeBrush(ref dxTodayVa);
+			DisposeBrush(ref dxTodayPoc);
 			DisposeBrush(ref dxBandIb);
 			DisposeBrush(ref dxBandHigh);
 			DisposeBrush(ref dxBandLow);
@@ -4024,7 +4034,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 					if (HighlightToday)
 						foreach (int lv in BandLevels)
 							if (PriorChosen(lv, false) && LevelValues(cur.Built, lv, out lineAt, out priceAt))
-								extra.Add(new BandLevel { Tag = curKey + "_today" + LevelName(lv), Price = lineAt, Kind = lv == LvPoc ? BandPoc : BandVa, Thin = true });
+								extra.Add(new BandLevel { Tag = curKey + "_today" + LevelName(lv), Price = lineAt, Kind = lv == LvPoc ? BandPoc : BandVa, Thin = true,
+									Today = true, Label = "d" + LevelName(lv) + " " + priceAt.ToString("0.##", CultureInfo.InvariantCulture) });
 					if (HighlightRange)
 					{
 						extra.Add(new BandLevel { Tag = curKey + "_todayHigh", Price = cur.Built.High, Kind = BandHigh, Thin = true });
@@ -4039,6 +4050,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 				float xToday = cur != null ? Math.Max(clipLeft, XOfIndex(chartControl, cur.GeoStart, lastIdx, barDistance) - barDistance * 0.5f) : clipLeft;
 				foreach (BandLevel l in extra)
 				{
+					// today's levels say what they are at the right edge, so a band reads as dPOC / dVAH / dVAL at a glance
+					if (l.Today && l.Label != null && xToday < clipRight)
+						DrawLabel(l.Label, clipRight - 4f, chartScale.GetYByValue(l.Price), l.Kind == BandPoc ? dxTodayPoc : dxTodayVa, true, -1, labelFormat);
 					if (wanted != null)
 					{
 						l.Tag = GlobalDrawingToolManager.GlobalDrawingToolTagPrefix + l.Tag;
@@ -4047,7 +4061,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 							continue;
 					}
 					if (xToday < clipRight)
-						HLine(xToday, clipRight, chartScale.GetYByValue(l.Price), BandDx(l.Kind), BandWidth(l), null);
+						HLine(xToday, clipRight, chartScale.GetYByValue(l.Price), l.Today ? (l.Kind == BandPoc ? dxTodayPoc : dxTodayVa) : BandDx(l.Kind), BandWidth(l),
+							l.Today && TodayHighlightDashed ? dashStyle : null);
 				}
 
 				// Draw the global lines now, not on the next bar (none come while the market or Playback is paused), and every
@@ -4560,7 +4575,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private int BandWidth(BandLevel l)
 		{
 			int w = Math.Max(1, PriorHighlightWidth);
-			return l.Thin ? Math.Max(1, w / 2) : w;
+			return l.Today ? w : l.Thin ? Math.Max(1, w / 2) : w;
 		}
 
 		private static bool SameBands(List<BandLevel> a, List<BandLevel> b)
@@ -4601,7 +4616,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 				// Can't be clicked, moved or deleted by hand: they belong to the indicator
 				line.IsLocked = true;
 				line.IgnoresUserInput = true;
-				line.Stroke = new Stroke(BandBrush(l.Kind), DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, PriorHighlightOpacity)));
+				line.Stroke = l.Today
+					? new Stroke(BandBrush(l.Kind), TodayHighlightDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayHighlightOpacity)))
+					: new Stroke(BandBrush(l.Kind), DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, PriorHighlightOpacity)));
 				line.IsPriceMarkerVisible = false;
 				bandDrawn[l.Tag] = l.Price;
 			}
@@ -5624,8 +5641,15 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Highlight On All Charts", Description = "Draw the bands as global horizontal lines, shown on every chart of this instrument (like a drawing attached to All charts). The labels stay on this chart. Off: drawn on this chart only.", GroupName = "3. Profile - Core Levels", Order = 32)]
 		public bool PriorHighlightGlobal { get; set; }
 
-		[Display(Name = "Highlight Today's Levels", Description = "Also band the newest session's chosen POC / VAH / VAL as they develop: same colours, half the width. Needs Highlight Prior Levels on.", GroupName = "3. Profile - Core Levels", Order = 35)]
+		[Display(Name = "Highlight Today's Levels", Description = "Also band the newest session's chosen POC / VAH / VAL as they develop: same colours, full width, at Today's Opacity, dashed, labelled dPOC / dVAH / dVAL. Needs Highlight Prior Levels on.", GroupName = "3. Profile - Core Levels", Order = 35)]
 		public bool HighlightToday { get; set; }
+
+		[Range(0, 100)]
+		[Display(Name = "Today's Levels Opacity %", Description = "Opacity of today's developing POC / VAH / VAL bands (the prior bands use Highlight Opacity %). Lower = dimmer, so today's read apart from the prior sessions' levels.", GroupName = "3. Profile - Core Levels", Order = 40)]
+		public int TodayHighlightOpacity { get; set; }
+
+		[Display(Name = "Today's Levels Dashed", Description = "Draw today's developing POC / VAH / VAL bands dashed (they still move); the prior sessions' bands stay solid.", GroupName = "3. Profile - Core Levels", Order = 41)]
+		public bool TodayHighlightDashed { get; set; }
 
 		[Display(Name = "Highlight Initial Balance", Description = "Also band the initial balance high and low (Initial Balance colour), half the width. Needs Highlight Prior Levels on.", GroupName = "3. Profile - Core Levels", Order = 36)]
 		public bool HighlightIb { get; set; }
