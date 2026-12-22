@@ -119,6 +119,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private int chopX; private double chopDist;
 		private double rthHi, rthLo; private DateTime rthDate = DateTime.MinValue; private bool rthAfterIb;
 		private DateTime rthStart;   // chart time of the first RTH bar (left end of the range levels)
+		// 12-22 (user): the fib follows the session -- Asia (Tokyo 09:00 to Hong Kong 16:00 local), London (08:00 London to
+		// the NY open), NY (RTH 09:30-16:00 ET) -- each from its own range so far; the last one stays until the next starts.
+		private double fHi, fLo; private DateTime fStart; private string fName = "", fKey = "";
 
 		protected override void OnStateChange()
 		{
@@ -144,6 +147,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				ShowClocks = true;
 				ShowWarnings = true;
 				ShowFibLevels = true;   // 12-21: on by default (user: same fibs on every chart)
+				ShowSessionFibs = true; // 12-22: Asia / London fibs too
 				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
@@ -256,22 +260,48 @@ namespace NinjaTrader.NinjaScript.Indicators
 				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; rthStart = Time[0]; }
 				else { rthHi = Math.Max(rthHi, High[0]); rthLo = Math.Min(rthLo, Low[0]); }
 			}
+			string fs, fk;
+			if (FibSessionOf(t, out fs, out fk))
+			{
+				if (fk != fKey) { fKey = fk; fName = fs; fHi = High[0]; fLo = Low[0]; fStart = t; }
+				else { fHi = Math.Max(fHi, High[0]); fLo = Math.Min(fLo, Low[0]); }
+			}
 			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
 			wClose = c;
 		}
 		private double wClose;
+
+		/// <summary>12-22: which session's fib a bar (chart time) extends: "RTH" (NY 09:30-16:00 ET), "LDN" (London 08:00 to the
+		/// NY open), "ASIA" (Tokyo 09:00 to Hong Kong 16:00 = 17:00 JST); key = name + local date. False between sessions / weekends.</summary>
+		private static bool FibSessionOf(DateTime chartTime, out string name, out string key)
+		{
+			name = key = null;
+			DateTime utc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(chartTime, DateTimeKind.Unspecified), NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo);
+			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), ldn = TimeZoneInfo.ConvertTimeFromUtc(utc, TzLdn), tky = TimeZoneInfo.ConvertTimeFromUtc(utc, TzTky);
+			int hm = et.Hour * 100 + et.Minute, lm = ldn.Hour * 60 + ldn.Minute, tm = tky.Hour * 60 + tky.Minute;
+			Func<DateTime, bool> wk = d => d.DayOfWeek != DayOfWeek.Saturday && d.DayOfWeek != DayOfWeek.Sunday;
+			if (wk(et) && hm >= 930 && hm < 1600) name = "RTH";
+			else if (wk(ldn) && lm >= 8 * 60 && et.Date == ldn.Date && hm < 930) name = "LDN";
+			else if (wk(tky) && tm >= 9 * 60 && tm < 17 * 60) name = "ASIA";
+			else return false;
+			key = name + (name == "RTH" ? et : name == "LDN" ? ldn : tky).ToString("yyyyMMdd");
+			return true;
+		}
 
 		// 12-21 (user): today's RTH range as fib retracement levels, the same range the Range row measures. 0 = RTH low,
 		// 100 = RTH high; 23.6 / 38.2 / 50 (EQ) / 61.8, and 76.4-78.6 shaded = "Sniper's Alley". From the RTH open to the right edge.
 		private static readonly double[] FibLv = { 0, 0.236, 0.382, 0.5, 0.618, 0.764, 0.786, 1 };
 		private void DrawRangeLevels(ChartControl cc, ChartScale cs)
 		{
-			if (!(rthHi > rthLo) || rthDate == DateTime.MinValue) return;
+			bool sess = ShowSessionFibs && fKey != "";
+			double hi = sess ? fHi : rthHi, lo = sess ? fLo : rthLo;
+			string tag = sess ? fName : "RTH";
+			if (!(hi > lo) || (!sess && rthDate == DateTime.MinValue)) return;
 			float left = ChartPanel.X, right = ChartPanel.X + ChartPanel.W;
-			float x0 = Math.Max(left, cc.GetXByTime(rthStart));
+			float x0 = Math.Max(left, cc.GetXByTime(sess ? fStart : rthStart));
 			if (x0 >= right - 40) return;
-			double span = rthHi - rthLo;
-			Func<double, float> y = p => (float)cs.GetYByValue(rthLo + span * p);
+			double span = hi - lo;
+			Func<double, float> y = p => (float)cs.GetYByValue(lo + span * p);
 			var ci = System.Globalization.CultureInfo.InvariantCulture;
 			var aa = RenderTarget.AntialiasMode;
 			RenderTarget.AntialiasMode = SharpDX.Direct2D1.AntialiasMode.Aliased;
@@ -294,8 +324,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 					var b = edge ? edgeB : sniper ? alleyB : mid ? midB : fibB;
 					RenderTarget.DrawLine(new SharpDX.Vector2(x0, yy), new SharpDX.Vector2(right, yy), b, mid ? 1.5f : 1f, edge || sniper ? null : dash);
 					if (l == 0.764) continue;   // one label for the band, on its 78.6 edge
-					string name = l == 0 ? "RTH L 0%" : l == 1 ? "RTH H 100%" : l == 0.5 ? "50% EQ" : l == 0.786 ? "SNIPER'S ALLEY 76.4-78.6%" : (l * 100).ToString("0.0", ci) + "%";
-					string txt = name + "  " + (rthLo + span * l).ToString("0.##", ci);
+					string name = l == 0 ? tag + " L 0%" : l == 1 ? tag + " H 100%" : l == 0.5 ? "50% EQ" : l == 0.786 ? "SNIPER'S ALLEY 76.4-78.6%" : (l * 100).ToString("0.0", ci) + "%";
+					if (tag != "RTH" && l > 0 && l < 1) name = tag + " " + name;
+					string txt = name + "  " + (lo + span * l).ToString("0.##", ci);
 					using (var tl = new SharpDX.DirectWrite.TextLayout(fac, txt, f, 400, 24))
 						RenderTarget.DrawTextLayout(new SharpDX.Vector2(right - tl.Metrics.Width - 8, (sniper ? Math.Min(ya, yb) : yy) - tl.Metrics.Height - 1), tl, b);
 				}
@@ -632,6 +663,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
 		public bool ShowFibLevels { get; set; }
+
+		[Display(Name = "Fib follows the session (Asia / London / NY)", Description = "12-22: outside NY hours the fib is drawn from the Asia range (Tokyo 09:00 to Hong Kong 16:00) or the London range (08:00 London to the NY open), labelled ASIA / LDN. Off = always the last RTH range.", Order = 11, GroupName = "Warnings")]
+		public bool ShowSessionFibs { get; set; }
 		#endregion
 	}
 }
