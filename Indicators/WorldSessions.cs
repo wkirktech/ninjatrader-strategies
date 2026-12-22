@@ -427,8 +427,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 				if (ctxEma > 0) rows.Add(Tuple.Create("EMA " + EmaPeriod + "   " + (aE ? "\u25B2 Above  " : "\u25BC Below  ") + (c - ctxEma).ToString("+0;-0"), aE ? 0 : 1));
 				string tr; int tc;
 				if (orH <= 0 || orL <= 0) { tr = "NEUTRAL (no OR yet)"; tc = 3; }
-				else if (c > orH) { tr = "BULLISH"; tc = aE && aV ? 0 : 2; }
-				else if (c < orL) { tr = "BEARISH"; tc = !aE && !aV ? 1 : 2; }
+				// 12-21: BULLISH / BEARISH only when VWAP and the EMA agree with the OR break; else MIXED (11-23: a 258-pt 30-s OR
+				// left price "BEARISH" while above VWAP and the EMA)
+				else if (c > orH) { bool all = aE && aV; tr = all ? "BULLISH" : "MIXED (above OR)"; tc = all ? 0 : 2; }
+				else if (c < orL) { bool all = !aE && !aV; tr = all ? "BEARISH" : "MIXED (below OR)"; tc = all ? 1 : 2; }
 				else { tr = "NEUTRAL (inside OR)"; tc = 3; }
 				rows.Add(Tuple.Create("Trend    " + tr, tc));
 			}
