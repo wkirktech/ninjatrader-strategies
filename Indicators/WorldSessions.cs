@@ -118,6 +118,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private DateTime chopLastHit = DateTime.MinValue, chopBarTime = DateTime.MinValue;
 		private int chopX; private double chopDist;
 		private double rthHi, rthLo; private DateTime rthDate = DateTime.MinValue; private bool rthAfterIb;
+		private DateTime rthStart;   // chart time of the first RTH bar (left end of the range levels)
 
 		protected override void OnStateChange()
 		{
@@ -142,6 +143,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				OrEndEt = 93030;
 				ShowClocks = true;
 				ShowWarnings = true;
+				ShowRangeLevels = false;
 				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
@@ -251,13 +253,52 @@ namespace NinjaTrader.NinjaScript.Indicators
 			chopBarTime = t;
 			if (weekday && hm >= 930 && hm < 1600)
 			{
-				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; }
+				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; rthStart = Time[0]; }
 				else { rthHi = Math.Max(rthHi, High[0]); rthLo = Math.Min(rthLo, Low[0]); }
 			}
 			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
 			wClose = c;
 		}
 		private double wClose;
+
+		// 12-21 (user): today's RTH range as fib-style levels, the same range the Range row measures. 0 / 100 = RTH low / high,
+		// 25-75 = the middle 50% (equilibrium chop, a payout-killer zone) lightly shaded, 50 = EQ. From the RTH open to the right edge.
+		private void DrawRangeLevels(ChartControl cc, ChartScale cs)
+		{
+			if (!(rthHi > rthLo) || rthDate == DateTime.MinValue) return;
+			float left = ChartPanel.X, right = ChartPanel.X + ChartPanel.W;
+			float x0 = Math.Max(left, cc.GetXByTime(rthStart));
+			if (x0 >= right - 40) return;
+			double span = rthHi - rthLo;
+			Func<double, float> y = p => (float)cs.GetYByValue(p);
+			var aa = RenderTarget.AntialiasMode;
+			RenderTarget.AntialiasMode = SharpDX.Direct2D1.AntialiasMode.Aliased;
+			using (var zone = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.06f)))
+			using (var edgeB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.75f, 0.78f, 0.84f, 0.55f)))
+			using (var qB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.45f)))
+			using (var midB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.85f)))
+			using (var dash = new SharpDX.Direct2D1.StrokeStyle(RenderTarget.Factory, new SharpDX.Direct2D1.StrokeStyleProperties { DashStyle = SharpDX.Direct2D1.DashStyle.Dash }))
+			using (var fac = new SharpDX.DirectWrite.Factory())
+			using (var f = new SharpDX.DirectWrite.TextFormat(fac, "Consolas", Math.Max(8, FontSize - 3)))
+			{
+				float y25 = y(rthLo + span * 0.25), y75 = y(rthLo + span * 0.75);
+				RenderTarget.FillRectangle(new SharpDX.RectangleF(x0, Math.Min(y25, y75), right - x0, Math.Abs(y25 - y75)), zone);
+				var lv = new[] { Tuple.Create(1.0, "RTH H"), Tuple.Create(0.75, "75%"), Tuple.Create(0.5, "50% EQ"), Tuple.Create(0.25, "25%"), Tuple.Create(0.0, "RTH L") };
+				foreach (var l in lv)
+				{
+					double price = rthLo + span * l.Item1;
+					float yy = y(price);
+					if (yy < ChartPanel.Y || yy > ChartPanel.Y + ChartPanel.H) continue;
+					bool edge = l.Item1 == 0 || l.Item1 == 1, mid = l.Item1 == 0.5;
+					var b = edge ? edgeB : mid ? midB : qB;
+					RenderTarget.DrawLine(new SharpDX.Vector2(x0, yy), new SharpDX.Vector2(right, yy), b, mid ? 1.5f : 1f, edge ? null : dash);
+					string txt = l.Item2 + " " + price.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+					using (var tl = new SharpDX.DirectWrite.TextLayout(fac, txt, f, 300, 20))
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(right - tl.Metrics.Width - 6, yy - tl.Metrics.Height - 1), tl, b);
+				}
+			}
+			RenderTarget.AntialiasMode = aa;
+		}
 
 		private bool ChopOn { get { return ShowWarnings && chopLastHit != DateTime.MinValue && (chopBarTime - chopLastHit).TotalMinutes <= ChopHoldMinutes; } }
 
@@ -395,6 +436,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			base.OnRender(chartControl, chartScale);
 			if (RenderTarget == null || ChartPanel == null) return;
+			if (ShowRangeLevels && ShowWarnings) DrawRangeLevels(chartControl, chartScale);
 			DateTime utc = NowUtc();
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
@@ -584,6 +626,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Range(0, 120)]
 		[Display(Name = "Chop: hold after last hit (minutes)", Order = 9, GroupName = "Warnings")]
 		public int ChopHoldMinutes { get; set; }
+
+		[Display(Name = "Draw RTH range levels (0/25/50/75/100%)", Description = "Today's RTH high/low as fib-style levels, the range the Range row measures; the middle 50% (equilibrium) shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
+		public bool ShowRangeLevels { get; set; }
 		#endregion
 	}
 }
