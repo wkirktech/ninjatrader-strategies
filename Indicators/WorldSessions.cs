@@ -5,7 +5,8 @@
 // Warnings (12-21): LUNCH 11:30-13:30 ET and CHOP (EMA 55 magnet) under the phase; Range row = position in today's RTH range.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
-// Clock = NinjaTrader's (Core.Globals.Now), so Playback shows the replay time. Draws nothing on the price scale.
+// Clock = the replay clock (PlaybackAdapter.NowEst) while Playback is connected (12-21: Core.Globals.Now stayed on the wall
+// clock in Playback), else NinjaTrader's clock. The time row says REPLAY then. Draws nothing on the price scale.
 #region Using declarations
 using System;
 using System.ComponentModel;
@@ -117,6 +118,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private DateTime chopLastHit = DateTime.MinValue, chopBarTime = DateTime.MinValue;
 		private int chopX; private double chopDist;
 		private double rthHi, rthLo; private DateTime rthDate = DateTime.MinValue; private bool rthAfterIb;
+		private DateTime rthStart;   // chart time of the first RTH bar (left end of the range levels)
 
 		protected override void OnStateChange()
 		{
@@ -141,6 +143,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				OrEndEt = 93030;
 				ShowClocks = true;
 				ShowWarnings = true;
+				ShowRangeLevels = false;
 				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
@@ -250,13 +253,55 @@ namespace NinjaTrader.NinjaScript.Indicators
 			chopBarTime = t;
 			if (weekday && hm >= 930 && hm < 1600)
 			{
-				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; }
+				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; rthStart = Time[0]; }
 				else { rthHi = Math.Max(rthHi, High[0]); rthLo = Math.Min(rthLo, Low[0]); }
 			}
 			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
 			wClose = c;
 		}
 		private double wClose;
+
+		// 12-21 (user): today's RTH range as fib retracement levels, the same range the Range row measures. 0 = RTH low,
+		// 100 = RTH high; 23.6 / 38.2 / 50 (EQ) / 61.8, and 76.4-78.6 shaded = "Sniper's Alley". From the RTH open to the right edge.
+		private static readonly double[] FibLv = { 0, 0.236, 0.382, 0.5, 0.618, 0.764, 0.786, 1 };
+		private void DrawRangeLevels(ChartControl cc, ChartScale cs)
+		{
+			if (!(rthHi > rthLo) || rthDate == DateTime.MinValue) return;
+			float left = ChartPanel.X, right = ChartPanel.X + ChartPanel.W;
+			float x0 = Math.Max(left, cc.GetXByTime(rthStart));
+			if (x0 >= right - 40) return;
+			double span = rthHi - rthLo;
+			Func<double, float> y = p => (float)cs.GetYByValue(rthLo + span * p);
+			var ci = System.Globalization.CultureInfo.InvariantCulture;
+			var aa = RenderTarget.AntialiasMode;
+			RenderTarget.AntialiasMode = SharpDX.Direct2D1.AntialiasMode.Aliased;
+			using (var alley = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.00f, 0.82f, 0.78f, 0.12f)))
+			using (var alleyB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.00f, 0.82f, 0.78f, 0.85f)))
+			using (var edgeB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.80f, 0.82f, 0.88f, 0.75f)))
+			using (var fibB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.65f)))
+			using (var midB = new SharpDX.Direct2D1.SolidColorBrush(RenderTarget, new SharpDX.Color4(0.95f, 0.75f, 0.30f, 0.95f)))
+			using (var dash = new SharpDX.Direct2D1.StrokeStyle(RenderTarget.Factory, new SharpDX.Direct2D1.StrokeStyleProperties { DashStyle = SharpDX.Direct2D1.DashStyle.Dash }))
+			using (var fac = new SharpDX.DirectWrite.Factory())
+			using (var f = new SharpDX.DirectWrite.TextFormat(fac, "Consolas", SharpDX.DirectWrite.FontWeight.SemiBold, SharpDX.DirectWrite.FontStyle.Normal, Math.Max(9, FontSize - 1)))
+			{
+				float ya = y(0.764), yb = y(0.786);
+				RenderTarget.FillRectangle(new SharpDX.RectangleF(x0, Math.Min(ya, yb), right - x0, Math.Max(1f, Math.Abs(ya - yb))), alley);
+				foreach (double l in FibLv)
+				{
+					float yy = y(l);
+					if (yy < ChartPanel.Y || yy > ChartPanel.Y + ChartPanel.H) continue;
+					bool edge = l == 0 || l == 1, mid = l == 0.5, sniper = l == 0.764 || l == 0.786;
+					var b = edge ? edgeB : sniper ? alleyB : mid ? midB : fibB;
+					RenderTarget.DrawLine(new SharpDX.Vector2(x0, yy), new SharpDX.Vector2(right, yy), b, mid ? 1.5f : 1f, edge || sniper ? null : dash);
+					if (l == 0.764) continue;   // one label for the band, on its 78.6 edge
+					string name = l == 0 ? "RTH L 0%" : l == 1 ? "RTH H 100%" : l == 0.5 ? "50% EQ" : l == 0.786 ? "SNIPER'S ALLEY 76.4-78.6%" : (l * 100).ToString("0.0", ci) + "%";
+					string txt = name + "  " + (rthLo + span * l).ToString("0.##", ci);
+					using (var tl = new SharpDX.DirectWrite.TextLayout(fac, txt, f, 400, 24))
+						RenderTarget.DrawTextLayout(new SharpDX.Vector2(right - tl.Metrics.Width - 8, (sniper ? Math.Min(ya, yb) : yy) - tl.Metrics.Height - 1), tl, b);
+				}
+			}
+			RenderTarget.AntialiasMode = aa;
+		}
 
 		private bool ChopOn { get { return ShowWarnings && chopLastHit != DateTime.MinValue && (chopBarTime - chopLastHit).TotalMinutes <= ChopHoldMinutes; } }
 
@@ -289,9 +334,38 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Browsable(false), XmlIgnore]
 		public string SessionName { get { return PhaseAt(NowUtc()); } }
 
+		// Playback's own clock, US Eastern. Reflection, never a hard reference (NinjaTrader compiles every script into one assembly:
+		// an adapter API change must not break the whole build). Same member the bridge reads (NT8Bridge.Playback.cs).
+		private static System.Reflection.PropertyInfo replayNowEst;
+		private static bool replayResolved;
+		private static bool replayOn;   // the last NowUtc() came from the replay clock
+		private static DateTime? ReplayUtc()
+		{
+			try
+			{
+				var pc = NinjaTrader.Cbi.Connection.PlaybackConnection;
+				if (pc == null || pc.Status != NinjaTrader.Cbi.ConnectionStatus.Connected) return null;
+				if (!replayResolved)
+				{
+					replayResolved = true;
+					Type t = typeof(NinjaTrader.Cbi.Connection).Assembly.GetType("NinjaTrader.Adapter.PlaybackAdapter", false);
+					if (t != null)
+						replayNowEst = t.GetProperty("NowEst", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+				}
+				if (replayNowEst == null) return null;
+				DateTime est = (DateTime)replayNowEst.GetValue(null);
+				if (est.Year < 2000 || est.Year > 2090) return null;   // nothing loaded reads 2099-12-01
+				return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(est, DateTimeKind.Unspecified), TzNy);
+			}
+			catch { return null; }
+		}
+
 		private static DateTime NowUtc()
 		{
-			DateTime now = NinjaTrader.Core.Globals.Now;   // NinjaTrader's time zone (replay time under Playback)
+			DateTime? r = ReplayUtc();
+			replayOn = r.HasValue;
+			if (r.HasValue) return r.Value;
+			DateTime now = NinjaTrader.Core.Globals.Now;   // NinjaTrader's time zone
 			return TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(now, DateTimeKind.Unspecified), NinjaTrader.Core.Globals.GeneralOptions.TimeZoneInfo);
 		}
 
@@ -365,10 +439,11 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			base.OnRender(chartControl, chartScale);
 			if (RenderTarget == null || ChartPanel == null) return;
+			if (ShowRangeLevels && ShowWarnings) DrawRangeLevels(chartControl, chartScale);
 			DateTime utc = NowUtc();
 			Refresh(utc);
 			DateTime et = TimeZoneInfo.ConvertTimeFromUtc(utc, TzNy), pt = TimeZoneInfo.ConvertTimeFromUtc(utc, TzPt);
-			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT", l3 = ShowNext ? cacheNext : "";
+			string l1 = cacheNow, l2 = et.ToString("HH:mm") + " ET · " + pt.ToString("HH:mm") + " PT" + (replayOn ? "  REPLAY " + et.ToString("MM-dd") : ""), l3 = ShowNext ? cacheNext : "";
 			// rows: text + colour (0 green, 1 red, 2 white, 3 grey, 4 amber, 5 dim, -1 = separator line)
 			var rows = new System.Collections.Generic.List<Tuple<string, int>>();
 			// warnings first, right under the phase (12-21, user's payout-killer rules)
@@ -397,8 +472,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 				if (ctxEma > 0) rows.Add(Tuple.Create("EMA " + EmaPeriod + "   " + (aE ? "\u25B2 Above  " : "\u25BC Below  ") + (c - ctxEma).ToString("+0;-0"), aE ? 0 : 1));
 				string tr; int tc;
 				if (orH <= 0 || orL <= 0) { tr = "NEUTRAL (no OR yet)"; tc = 3; }
-				else if (c > orH) { tr = "BULLISH"; tc = aE && aV ? 0 : 2; }
-				else if (c < orL) { tr = "BEARISH"; tc = !aE && !aV ? 1 : 2; }
+				// 12-21: BULLISH / BEARISH only when VWAP and the EMA agree with the OR break; else MIXED (11-23: a 258-pt 30-s OR
+				// left price "BEARISH" while above VWAP and the EMA)
+				else if (c > orH) { bool all = aE && aV; tr = all ? "BULLISH" : "MIXED (above OR)"; tc = all ? 0 : 2; }
+				else if (c < orL) { bool all = !aE && !aV; tr = all ? "BEARISH" : "MIXED (below OR)"; tc = all ? 1 : 2; }
 				else { tr = "NEUTRAL (inside OR)"; tc = 3; }
 				rows.Add(Tuple.Create("Trend    " + tr, tc));
 			}
@@ -552,6 +629,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Range(0, 120)]
 		[Display(Name = "Chop: hold after last hit (minutes)", Order = 9, GroupName = "Warnings")]
 		public int ChopHoldMinutes { get; set; }
+
+		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
+		public bool ShowRangeLevels { get; set; }
 		#endregion
 	}
 }
