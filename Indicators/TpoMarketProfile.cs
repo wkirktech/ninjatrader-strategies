@@ -499,7 +499,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private SharpDX.Direct2D1.SolidColorBrush dxBandVolPoc;
 		private SharpDX.Direct2D1.SolidColorBrush dxBandVolVa;
 		private SharpDX.Direct2D1.SolidColorBrush dxBandSingle;
-		private SharpDX.Direct2D1.SolidColorBrush dxTodayVa, dxTodayPoc;
+		private SharpDX.Direct2D1.SolidColorBrush dxTodayVa, dxTodayPoc, dxTodayPocText;
+		// 12-23: today's developing POC moves; remember where it was so its label can say how far it moved (last 30 min of bar time)
+		private string devPocSession;
+		private readonly List<KeyValuePair<DateTime, double>> devPocTrail = new List<KeyValuePair<DateTime, double>>();
 		private bool drawingBanded;
 		private static readonly int[] BandLevels = { LvPoc, LvVah, LvVal };
 
@@ -654,6 +657,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				TodayLevelsOpacity = 40;   // 12-21: 30 was a little faint (user)
 				BadBarPercent = 1.5;
 				TodayLevelsDashed = false;   // 12-21: dashed 10-px bands looked bad (user); solid + dimmer + labelled instead
+				TodayPocBrush = Brushes.Magenta;   // 12-23 (user): a moving dPOC in the prior-POC yellow read as a fixed target; own colour + MOVING label
 				HighlightIb = true;
 				HighlightRange = true;
 				HighlightVolume = true;
@@ -3208,7 +3212,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			dxBandPoc = MakeBrush(PriorHighlightPocBrush, bandOpacity);
 			float todayOpacity = Math.Max(0, Math.Min(100, TodayLevelsOpacity)) / 100f;
 			dxTodayVa = MakeBrush(PriorHighlightVaBrush, todayOpacity);
-			dxTodayPoc = MakeBrush(PriorHighlightPocBrush, todayOpacity);
+			dxTodayPoc = MakeBrush(TodayPocBrush, todayOpacity);
+			dxTodayPocText = MakeBrush(TodayPocBrush, 1f);
 			dxBandSingle = MakeBrush(PriorHighlightSingleBrush, bandOpacity);
 			dxBandIb = MakeBrush(InitialBalanceBrush, bandOpacity);
 			dxBandHigh = MakeBrush(PriorHighBrush, bandOpacity);
@@ -3306,6 +3311,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			DisposeBrush(ref dxBandPoc);
 			DisposeBrush(ref dxTodayVa);
 			DisposeBrush(ref dxTodayPoc);
+			DisposeBrush(ref dxTodayPocText);
 			DisposeBrush(ref dxBandIb);
 			DisposeBrush(ref dxBandHigh);
 			DisposeBrush(ref dxBandLow);
@@ -4042,7 +4048,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 						foreach (int lv in BandLevels)
 							if (PriorChosen(lv, false) && LevelValues(cur.Built, lv, out lineAt, out priceAt))
 								extra.Add(new BandLevel { Tag = curKey + "_today" + LevelName(lv), Price = lineAt, Kind = lv == LvPoc ? BandPoc : BandVa, Thin = true,
-									Today = true, Lv = lv, Label = "d" + LevelName(lv) + " " + priceAt.ToString("0.##", CultureInfo.InvariantCulture) });
+									Today = true, Lv = lv, Label = lv == LvPoc ? DevPocLabel(curKey, priceAt, ChartSeries().GetTime(lastIdx))
+										: "d" + LevelName(lv) + " " + priceAt.ToString("0.##", CultureInfo.InvariantCulture) });
 					if (HighlightRange)
 					{
 						extra.Add(new BandLevel { Tag = curKey + "_todayHigh", Price = cur.Built.High, Kind = BandHigh, Thin = true });
@@ -4059,7 +4066,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 				{
 					// today's levels say what they are at the right edge, so a band reads as dPOC / dVAH / dVAL at a glance
 					if (l.Today && l.Label != null && xToday < clipRight)
-						DrawLabel(l.Label, clipRight - 4f, chartScale.GetYByValue(l.Price), l.Lv >= 0 && l.Lv < dxLevel.Length && dxLevel[l.Lv] != null ? dxLevel[l.Lv] : dxText, true, -1, labelFormat);
+						DrawLabel(l.Label, clipRight - 4f, chartScale.GetYByValue(l.Price), l.Kind == BandPoc && dxTodayPocText != null ? dxTodayPocText
+							: l.Lv >= 0 && l.Lv < dxLevel.Length && dxLevel[l.Lv] != null ? dxLevel[l.Lv] : dxText, true, -1, labelFormat);
 					if (wanted != null)
 					{
 						l.Tag = GlobalDrawingToolManager.GlobalDrawingToolTagPrefix + l.Tag;
@@ -4549,6 +4557,22 @@ namespace NinjaTrader.NinjaScript.Indicators
 			return x >= 0 ? 0.5 * (1 + erf) : 0.5 * (1 - erf);
 		}
 
+		// "dPOC MOVING 27850.25  +18 in 30m": today's POC still moves with volume, so it is not a fixed take-profit level
+		private string DevPocLabel(string session, double price, DateTime now)
+		{
+			if (session != devPocSession) { devPocSession = session; devPocTrail.Clear(); }
+			if (devPocTrail.Count == 0 || devPocTrail[devPocTrail.Count - 1].Value != price || (now - devPocTrail[devPocTrail.Count - 1].Key).TotalMinutes >= 1)
+				devPocTrail.Add(new KeyValuePair<DateTime, double>(now, price));
+			while (devPocTrail.Count > 2 && devPocTrail[1].Key <= now.AddMinutes(-30))
+				devPocTrail.RemoveAt(0);
+			string text = "dPOC MOVING " + price.ToString("0.##", CultureInfo.InvariantCulture);
+			double moved = price - devPocTrail[0].Value;
+			double mins = Math.Min(30, (now - devPocTrail[0].Key).TotalMinutes);
+			if (Math.Abs(moved) >= 0.25 && mins >= 1)
+				text += (moved > 0 ? "  ▲+" : "  ▼") + moved.ToString("0.##", CultureInfo.InvariantCulture) + " in " + mins.ToString("0", CultureInfo.InvariantCulture) + "m";
+			return text;
+		}
+
 		private Brush BandBrush(int kind)
 		{
 			switch (kind)
@@ -4624,7 +4648,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				line.IsLocked = true;
 				line.IgnoresUserInput = true;
 				line.Stroke = l.Today
-					? new Stroke(BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayLevelsOpacity)))
+					? new Stroke(l.Kind == BandPoc ? TodayPocBrush : BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayLevelsOpacity)))
 					: new Stroke(BandBrush(l.Kind), DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, PriorHighlightOpacity)));
 				line.IsPriceMarkerVisible = false;
 				bandDrawn[l.Tag] = l.Price;
@@ -5651,6 +5675,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Highlight Today's Levels", Description = "Also band the newest session's chosen POC / VAH / VAL as they develop: same colours and width, more see-through (Today's Levels Opacity), labelled dPOC / dVAH / dVAL. Needs Highlight Prior Levels on.", GroupName = "3. Profile - Core Levels", Order = 35)]
 		public bool HighlightTodayLevels { get; set; }
 
+		[XmlIgnore]
+		[Display(Name = "Today's POC Color", Description = "Colour of today's developing POC band and its 'dPOC MOVING' label (shows how far it moved in the last 30 min). Its own colour so a POC that still moves is never read as a fixed prior POC / take-profit level.", GroupName = "3. Profile - Core Levels", Order = 39)]
+		public Brush TodayPocBrush { get; set; }
+
+		[Browsable(false)]
+		public string TodayPocBrushSerialize
+		{
+			get { return Serialize.BrushToString(TodayPocBrush); }
+			set { TodayPocBrush = Serialize.StringToBrush(value); }
+		}
+
 		[Range(0, 100)]
 		[Display(Name = "Today's Levels Opacity %", Description = "Opacity of today's developing POC / VAH / VAL bands (the prior bands use Highlight Opacity %). Lower = dimmer, so today's bands read apart from the prior sessions' levels.", GroupName = "3. Profile - Core Levels", Order = 40)]
 		public int TodayLevelsOpacity { get; set; }
@@ -6409,60 +6444,3 @@ namespace NinjaTrader.NinjaScript.Indicators
 		#endregion
 	}
 }
-
-#region NinjaScript generated code. Neither change nor remove.
-
-namespace NinjaTrader.NinjaScript.Indicators
-{
-	public partial class Indicator : NinjaTrader.Gui.NinjaScript.IndicatorRenderBase
-	{
-		private TpoMarketProfile[] cacheTpoMarketProfile;
-		public TpoMarketProfile TpoMarketProfile()
-		{
-			return TpoMarketProfile(Input);
-		}
-
-		public TpoMarketProfile TpoMarketProfile(ISeries<double> input)
-		{
-			if (cacheTpoMarketProfile != null)
-				for (int idx = 0; idx < cacheTpoMarketProfile.Length; idx++)
-					if (cacheTpoMarketProfile[idx] != null &&  cacheTpoMarketProfile[idx].EqualsInput(input))
-						return cacheTpoMarketProfile[idx];
-			return CacheIndicator<TpoMarketProfile>(new TpoMarketProfile(), input, ref cacheTpoMarketProfile);
-		}
-	}
-}
-
-namespace NinjaTrader.NinjaScript.MarketAnalyzerColumns
-{
-	public partial class MarketAnalyzerColumn : MarketAnalyzerColumnBase
-	{
-		public Indicators.TpoMarketProfile TpoMarketProfile()
-		{
-			return indicator.TpoMarketProfile(Input);
-		}
-
-		public Indicators.TpoMarketProfile TpoMarketProfile(ISeries<double> input )
-		{
-			return indicator.TpoMarketProfile(input);
-		}
-	}
-}
-
-namespace NinjaTrader.NinjaScript.Strategies
-{
-	public partial class Strategy : NinjaTrader.Gui.NinjaScript.StrategyRenderBase
-	{
-		public Indicators.TpoMarketProfile TpoMarketProfile()
-		{
-			return indicator.TpoMarketProfile(Input);
-		}
-
-		public Indicators.TpoMarketProfile TpoMarketProfile(ISeries<double> input )
-		{
-			return indicator.TpoMarketProfile(input);
-		}
-	}
-}
-
-#endregion
