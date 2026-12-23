@@ -657,7 +657,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				TodayLevelsOpacity = 40;   // 12-21: 30 was a little faint (user)
 				BadBarPercent = 1.5;
 				TodayLevelsDashed = false;   // 12-21: dashed 10-px bands looked bad (user); solid + dimmer + labelled instead
-				TodayPocBrush = Brushes.Magenta;   // 12-23 (user): a moving dPOC in the prior-POC yellow read as a fixed target; own colour + MOVING label
+				TodayPocColor = Brushes.Chartreuse;   // 12-23 (user): a moving dPOC in the prior-POC yellow read as a fixed target; own colour + MOVING label. Not magenta: that is the single prints
 				HighlightIb = true;
 				HighlightRange = true;
 				HighlightVolume = true;
@@ -3212,8 +3212,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 			dxBandPoc = MakeBrush(PriorHighlightPocBrush, bandOpacity);
 			float todayOpacity = Math.Max(0, Math.Min(100, TodayLevelsOpacity)) / 100f;
 			dxTodayVa = MakeBrush(PriorHighlightVaBrush, todayOpacity);
-			dxTodayPoc = MakeBrush(TodayPocBrush, todayOpacity);
-			dxTodayPocText = MakeBrush(TodayPocBrush, 1f);
+			dxTodayPoc = MakeBrush(TodayPocColor, todayOpacity);
+			dxTodayPocText = MakeBrush(TodayPocColor, 1f);
 			dxBandSingle = MakeBrush(PriorHighlightSingleBrush, bandOpacity);
 			dxBandIb = MakeBrush(InitialBalanceBrush, bandOpacity);
 			dxBandHigh = MakeBrush(PriorHighBrush, bandOpacity);
@@ -4648,7 +4648,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 				line.IsLocked = true;
 				line.IgnoresUserInput = true;
 				line.Stroke = l.Today
-					? new Stroke(l.Kind == BandPoc ? TodayPocBrush : BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayLevelsOpacity)))
+					? new Stroke(l.Kind == BandPoc ? TodayPocColor : BandBrush(l.Kind), TodayLevelsDashed ? DashStyleHelper.Dash : DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, TodayLevelsOpacity)))
 					: new Stroke(BandBrush(l.Kind), DashStyleHelper.Solid, BandWidth(l), Math.Max(0, Math.Min(100, PriorHighlightOpacity)));
 				line.IsPriceMarkerVisible = false;
 				bandDrawn[l.Tag] = l.Price;
@@ -5677,13 +5677,13 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		[XmlIgnore]
 		[Display(Name = "Today's POC Color", Description = "Colour of today's developing POC band and its 'dPOC MOVING' label (shows how far it moved in the last 30 min). Its own colour so a POC that still moves is never read as a fixed prior POC / take-profit level.", GroupName = "3. Profile - Core Levels", Order = 39)]
-		public Brush TodayPocBrush { get; set; }
+		public Brush TodayPocColor { get; set; }
 
 		[Browsable(false)]
-		public string TodayPocBrushSerialize
+		public string TodayPocColorSerialize
 		{
-			get { return Serialize.BrushToString(TodayPocBrush); }
-			set { TodayPocBrush = Serialize.StringToBrush(value); }
+			get { return Serialize.BrushToString(TodayPocColor); }
+			set { TodayPocColor = Serialize.StringToBrush(value); }
 		}
 
 		[Range(0, 100)]
