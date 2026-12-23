@@ -255,13 +255,20 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (i >= ChopEmaPeriod && !openSkip && chopX >= ChopCrosses && Math.Abs(chopDist) <= ChopDistance && Math.Abs(e - cEma[cJ0]) <= ChopSlope)
 				chopLastHit = t;
 			chopBarTime = t;
-			if (weekday && hm >= 930 && hm < 1600)
+			// 12-23: the RTH / session fib goes by the bar's START: a 5-min bar stamped 09:30 is 09:25-09:30 (pre-open) and its
+			// high made the 5-min chart's RTH range wider than the 377-tick chart's (Sniper's Alley levels 12 pts apart)
+			DateTime ts = BarsPeriod.BarsPeriodType == BarsPeriodType.Minute ? t.AddMinutes(-BarsPeriod.Value)
+				: BarsPeriod.BarsPeriodType == BarsPeriodType.Second ? t.AddSeconds(-BarsPeriod.Value) : t;
+			DateTime ets = ToEt(ts);
+			int hms = ets.Hour * 100 + ets.Minute;
+			bool wkS = ets.DayOfWeek != DayOfWeek.Saturday && ets.DayOfWeek != DayOfWeek.Sunday;
+			if (wkS && hms >= 930 && hms < 1600)
 			{
-				if (et.Date != rthDate) { rthDate = et.Date; rthHi = High[0]; rthLo = Low[0]; rthStart = Time[0]; }
+				if (ets.Date != rthDate) { rthDate = ets.Date; rthHi = High[0]; rthLo = Low[0]; rthStart = Time[0]; }
 				else { rthHi = Math.Max(rthHi, High[0]); rthLo = Math.Min(rthLo, Low[0]); }
 			}
 			string fs, fk;
-			if (FibSessionOf(t, out fs, out fk))
+			if (FibSessionOf(ts, out fs, out fk))
 			{
 				if (fk != fKey) { fKey = fk; fName = fs; fHi = High[0]; fLo = Low[0]; fStart = t; }
 				else { fHi = Math.Max(fHi, High[0]); fLo = Math.Min(fLo, Low[0]); }
@@ -271,7 +278,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 			{
 				bool fs2 = ShowSessionFibs && fKey != "";
 				double fh = fs2 ? fHi : rthHi, fl = fs2 ? fLo : rthLo;
-				if (fh > fl) NinjaTrader.NinjaScript.AddOns.PlaybookRules.PublishFib(Instrument.MasterInstrument.Name, ReplayData(), fs2 ? fName : "RTH", fl, fh);
+				// rank: a tick chart (the 377, the one traded from) wins over a minute chart, which wins over the rest
+				int rank = BarsPeriod.BarsPeriodType == BarsPeriodType.Tick ? 0 : BarsPeriod.BarsPeriodType == BarsPeriodType.Minute && BarsPeriod.Value <= 1 ? 1 : 2;
+				if (fh > fl) NinjaTrader.NinjaScript.AddOns.PlaybookRules.PublishFib(Instrument.MasterInstrument.Name, ReplayData(), fs2 ? fName : "RTH", fl, fh, rank);
 			}
 			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
 			wClose = c;
