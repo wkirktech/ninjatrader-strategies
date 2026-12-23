@@ -300,7 +300,8 @@ namespace NinjaTrader.NinjaScript.Indicators
 		}
 
 		/// <summary>12-22: which session's fib a bar (chart time) extends: "RTH" (NY 09:30-16:00 ET), "LDN" (London 08:00 to the
-		/// NY open), "ASIA" (Tokyo 09:00 to Hong Kong 16:00 = 17:00 JST); key = name + local date. False between sessions / weekends.</summary>
+		/// NY open), "ASIA" (12-23: from the Globex open 18:00 ET = 15:00 PT, so the Globex hour's swing is in it, to the Hong Kong close 16:00 HKT = 17:00 JST);
+		/// key = name + local (Tokyo) date. False between sessions / weekends.</summary>
 		private static bool FibSessionOf(DateTime chartTime, out string name, out string key)
 		{
 			name = key = null;
@@ -310,7 +311,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			Func<DateTime, bool> wk = d => d.DayOfWeek != DayOfWeek.Saturday && d.DayOfWeek != DayOfWeek.Sunday;
 			if (wk(et) && hm >= 930 && hm < 1600) name = "RTH";
 			else if (wk(ldn) && lm >= 8 * 60 && et.Date == ldn.Date && hm < 930) name = "LDN";
-			else if (wk(tky) && tm >= 9 * 60 && tm < 17 * 60) name = "ASIA";
+			else if ((hm >= 1800 && et.DayOfWeek != DayOfWeek.Friday && et.DayOfWeek != DayOfWeek.Saturday) || (hm < 930 && wk(tky) && tm < 17 * 60)) name = "ASIA";
 			else return false;
 			key = name + (name == "RTH" ? et : name == "LDN" ? ldn : tky).ToString("yyyyMMdd");
 			return true;
@@ -692,7 +693,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
 		public bool ShowFibLevels { get; set; }
 
-		[Display(Name = "Fib follows the session (Asia / London / NY)", Description = "12-22: outside NY hours the fib is drawn from the Asia range (Tokyo 09:00 to Hong Kong 16:00) or the London range (08:00 London to the NY open), labelled ASIA / LDN. Off = always the last RTH range.", Order = 11, GroupName = "Warnings")]
+		[Display(Name = "Fib follows the session (Asia / London / NY)", Description = "12-22: outside NY hours the fib is drawn from the Asia range (Globex open 18:00 ET to the Hong Kong close 16:00 HKT; 12-23: was Tokyo 09:00) or the London range (08:00 London to the NY open), labelled ASIA / LDN. Off = always the last RTH range.", Order = 11, GroupName = "Warnings")]
 		public bool ShowSessionFibs { get; set; }
 		#endregion
 	}
