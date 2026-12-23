@@ -266,10 +266,29 @@ namespace NinjaTrader.NinjaScript.Indicators
 				if (fk != fKey) { fKey = fk; fName = fs; fHi = High[0]; fLo = Low[0]; fStart = t; }
 				else { fHi = Math.Max(fHi, High[0]); fLo = Math.Min(fLo, Low[0]); }
 			}
+			// 12-23: share the fib this chart draws with RiskBackstop (Sniper's Alley short -> breakeven after the first target)
+			if (State == State.Realtime)
+			{
+				bool fs2 = ShowSessionFibs && fKey != "";
+				double fh = fs2 ? fHi : rthHi, fl = fs2 ? fLo : rthLo;
+				if (fh > fl) NinjaTrader.NinjaScript.AddOns.PlaybookRules.PublishFib(Instrument.MasterInstrument.Name, ReplayData(), fs2 ? fName : "RTH", fl, fh);
+			}
 			rthAfterIb = weekday && et.Date == rthDate && hm >= 1030 && hm < 1600;   // range is only meaningful after the first hour
 			wClose = c;
 		}
 		private double wClose;
+
+		// replay data? (same test as TradePlanPanel: replay chart, or Playback is the only connection up)
+		private bool ReplayData()
+		{
+			if (Bars != null && Bars.IsInReplayMode) return true;
+			var pc = NinjaTrader.Cbi.Connection.PlaybackConnection;
+			if (pc == null || pc.Status != NinjaTrader.Cbi.ConnectionStatus.Connected) return false;
+			lock (NinjaTrader.Cbi.Connection.Connections)
+				foreach (var c in NinjaTrader.Cbi.Connection.Connections)
+					if (c != pc && c.Status == NinjaTrader.Cbi.ConnectionStatus.Connected) return false;
+			return true;
+		}
 
 		/// <summary>12-22: which session's fib a bar (chart time) extends: "RTH" (NY 09:30-16:00 ET), "LDN" (London 08:00 to the
 		/// NY open), "ASIA" (Tokyo 09:00 to Hong Kong 16:00 = 17:00 JST); key = name + local date. False between sessions / weekends.</summary>
