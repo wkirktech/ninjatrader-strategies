@@ -2,7 +2,7 @@
 // phase we are in (NY Morning / NY Lunch / NY Afternoon, Europe ..., Asia ...), the time in ET and PT, and the next phase.
 // Exchange clocks: Tokyo, Hong Kong, Shanghai, London, New York local time + open / lunch / closed.
 // Context rows (from GFX2): price vs the Globex VWAP (18:00 ET reset), vs the EMA, and the 09:30:00-09:30:30 ET opening-range trend.
-// Warnings (12-21): LUNCH 11:30-13:30 ET and CHOP (EMA 55 magnet) under the phase; Range row = position in today's RTH range.
+// Warnings (12-21): LUNCH 11:30-13:30 ET and CHOP (VWAP rotation, from EmaRejectionExecution, 12-26) under the phase; Range row = position in today's RTH range.
 // Same names and rules as analysis/research/scripts/market_sessions.py (the single source; keep the two in step).
 // Each region's rule is in its exchange's own time zone, so the DST weeks (US / UK / Japan) come out right.
 // Clock = the replay clock (PlaybackAdapter.NowEst) while Playback is connected (12-21: Core.Globals.Now stayed on the wall
@@ -105,18 +105,17 @@ namespace NinjaTrader.NinjaScript.Indicators
 		private double ctxClose, ctxVwap, ctxEma, orH, orL, orHToday, orLToday;
 		private bool ctxReady;
 
-		// warnings (2026-12-21, user: traded chop around a flat EMA 55 at 13:19 ET, lunch). Awareness only: the 11-09 study
-		// (research/2026-11-09_chop_tf.md) found an EMA-cross flag doesn't separate good from bad entries, so it never blocks.
-		// CHOP tuned on 377t NQ 2026-10-05..12-21 (scratch tune_chop.py): over the last ChopMinutes, closes crossed the EMA
-		// >= ChopCrosses times, price within ChopDistance pts of it and the EMA moved <= ChopSlope pts (flat). Defaults 2 / 20 / 10:
-		// ~14% of RTH bars (4 crosses: ~13%, but it dropped out mid-chop); on 13:19 ET to the close of the 12-21 chop. Held ChopHoldMinutes after the last hit; off 09:30-09:45 ET.
-		private EMA chopEma;
+		// warnings (2026-12-21, user). Awareness only, never blocks.
+		// CHOP 12-26 (user: the EMA 55 magnet version was too sensitive, 13-32% of RTH on 377t 12-11..12-21): ported from
+		// EmaRejectionExecution (github wkirktech/ninjatrader-strategies). Over the last ChopLookbackBars chart bars, closes
+		// flipped sides of the Globex VWAP >= ChopMinCrosses times (same session, after a 10-bar warm-up), the newest flip
+		// < ChopRecentBars bars ago (price still rotating), and efficiency = |net move| / bar-to-bar path <= ChopMaxEfficiency.
+		// Same bars: 0-13% of RTH; on 12-21 only 09:40 ET (the EMA magnet flagged 10:30-10:40 and blocked a good read).
 		private readonly System.Collections.Generic.List<DateTime> cTime = new System.Collections.Generic.List<DateTime>();
-		private readonly System.Collections.Generic.List<int> cSide = new System.Collections.Generic.List<int>(), cCross = new System.Collections.Generic.List<int>();
-		private readonly System.Collections.Generic.List<double> cEma = new System.Collections.Generic.List<double>();
-		private int cJ0;
-		private DateTime chopLastHit = DateTime.MinValue, chopBarTime = DateTime.MinValue;
-		private int chopX; private double chopDist;
+		private readonly System.Collections.Generic.List<int> cSide = new System.Collections.Generic.List<int>(), cSess = new System.Collections.Generic.List<int>();
+		private readonly System.Collections.Generic.List<double> cClose = new System.Collections.Generic.List<double>();
+		private double wCumPV, wCumV, wBarPV, wBarV; private DateTime wSess = DateTime.MinValue; private int wStart;
+		private bool chopNow; private int chopX; private double chopEff = 1;
 		private double rthHi, rthLo; private DateTime rthDate = DateTime.MinValue; private bool rthAfterIb;
 		private DateTime rthStart;   // chart time of the first RTH bar (left end of the range levels)
 		// 12-22 (user): the fib follows the session -- Asia (Tokyo 09:00 to Hong Kong 16:00 local), London (08:00 London to
@@ -151,12 +150,10 @@ namespace NinjaTrader.NinjaScript.Indicators
 				HideClosedMinutes = 60;
 				LunchStartEt = 1130;
 				LunchEndEt = 1330;
-				ChopEmaPeriod = 55;
-				ChopMinutes = 30;
-				ChopCrosses = 2;   // 12-21 pm: was 4; went quiet while price still hugged a flat EMA (14:33 ET)
-				ChopDistance = 20;
-				ChopSlope = 10;
-				ChopHoldMinutes = 10;
+				ChopLookbackBars = 84;   // 12-26: EmaRejectionExecution defaults
+				ChopMinCrosses = 5;
+				ChopMaxEfficiency = 0.25;
+				ChopRecentBars = 20;
 			}
 			else if (State == State.Configure)
 			{
@@ -165,7 +162,6 @@ namespace NinjaTrader.NinjaScript.Indicators
 			else if (State == State.DataLoaded)
 			{
 				if (ShowContext) ema = EMA(Closes[0], EmaPeriod);
-				if (ShowWarnings) chopEma = ShowContext && EmaPeriod == ChopEmaPeriod ? ema : EMA(Closes[0], ChopEmaPeriod);
 			}
 			else if (State == State.Historical)
 			{
@@ -199,7 +195,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 
 		protected override void OnBarUpdate()
 		{
-			if (BarsInProgress == 0 && ShowWarnings && chopEma != null) UpdateWarnings();
+			if (BarsInProgress == 0 && ShowWarnings) UpdateWarnings();
 			if (!ShowContext) return;
 			if (BarsInProgress == 1)
 			{
@@ -237,24 +233,31 @@ namespace NinjaTrader.NinjaScript.Indicators
 		{
 			int i = CurrentBars[0];
 			DateTime t = Time[0];
-			double c = Close[0], e = chopEma[0];
-			int side = c >= e ? 1 : -1;
-			if (cTime.Count == i) { cTime.Add(t); cSide.Add(side); cCross.Add(0); cEma.Add(e); }
-			else if (cTime.Count == i + 1) { cTime[i] = t; cSide[i] = side; cEma[i] = e; }
-			else return;
-			cCross[i] = i == 0 ? 0 : cCross[i - 1] + (cSide[i] != cSide[i - 1] ? 1 : 0);
-			DateTime from = t.AddMinutes(-ChopMinutes);
-			if (cJ0 > i) cJ0 = i;
-			while (cJ0 < i && cTime[cJ0] < from) cJ0++;
-			chopX = cCross[i] - cCross[Math.Max(cJ0, 1) - 1];
-			chopDist = c - e;
+			double c = Close[0];
 			DateTime et = ToEt(t);
 			int hm = et.Hour * 100 + et.Minute;
 			bool weekday = et.DayOfWeek != DayOfWeek.Saturday && et.DayOfWeek != DayOfWeek.Sunday;
-			bool openSkip = hm >= 930 && hm < 945;   // the EMA still carries the overnight level
-			if (i >= ChopEmaPeriod && !openSkip && chopX >= ChopCrosses && Math.Abs(chopDist) <= ChopDistance && Math.Abs(e - cEma[cJ0]) <= ChopSlope)
-				chopLastHit = t;
-			chopBarTime = t;
+			// Globex VWAP (18:00 ET reset) of the chart's own bars; a closed bar is committed on the first update of the next
+			DateTime gs = et.Hour >= 18 ? et.Date.AddDays(1) : et.Date;
+			if (cTime.Count == i)
+			{
+				wCumPV += wBarPV; wCumV += wBarV; wBarPV = 0; wBarV = 0;
+				if (gs != wSess) { wCumPV = 0; wCumV = 0; wSess = gs; wStart = i; }
+				cTime.Add(t); cClose.Add(c); cSide.Add(0); cSess.Add(wStart);
+			}
+			else if (cTime.Count != i + 1) return;
+			wBarPV = (High[0] + Low[0] + c) / 3.0 * Volume[0]; wBarV = Volume[0];
+			double vw = wCumV + wBarV > 0 ? (wCumPV + wBarPV) / (wCumV + wBarV) : c;
+			cTime[i] = t; cClose[i] = c; cSide[i] = c > vw ? 1 : -1;
+			int look = Math.Min(ChopLookbackBars, i), xs = 0, lastX = int.MaxValue; double path = 0;
+			for (int k = i; k > i - look; k--)
+			{
+				if (cSess[k] == cSess[k - 1] && k - 1 >= cSess[k] + 10 && cSide[k] != cSide[k - 1]) { xs++; lastX = Math.Min(lastX, i - k); }
+				path += Math.Abs(cClose[k] - cClose[k - 1]);
+			}
+			chopX = xs;
+			chopEff = look > 0 && path > 0 ? Math.Abs(c - cClose[i - look]) / path : 1;
+			chopNow = xs >= ChopMinCrosses && (ChopRecentBars <= 0 || lastX < ChopRecentBars) && chopEff <= ChopMaxEfficiency;
 			// 12-23: the RTH / session fib goes by the bar's START: a 5-min bar stamped 09:30 is 09:25-09:30 (pre-open) and its
 			// high made the 5-min chart's RTH range wider than the 377-tick chart's (Sniper's Alley levels 12 pts apart)
 			DateTime ts = BarsPeriod.BarsPeriodType == BarsPeriodType.Minute ? t.AddMinutes(-BarsPeriod.Value)
@@ -363,7 +366,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			RenderTarget.AntialiasMode = aa;
 		}
 
-		private bool ChopOn { get { return ShowWarnings && chopLastHit != DateTime.MinValue && (chopBarTime - chopLastHit).TotalMinutes <= ChopHoldMinutes; } }
+		private bool ChopOn { get { return ShowWarnings && chopNow; } }
 
 		/// <summary>Position in today's RTH range, 0..1 (-1 before 10:30 ET / outside RTH).</summary>
 		private double RangePos { get { return ShowWarnings && rthAfterIb && rthHi > rthLo ? (wClose - rthLo) / (rthHi - rthLo) : -1; } }
@@ -515,7 +518,7 @@ namespace NinjaTrader.NinjaScript.Indicators
 			if (lunch || chop)
 			{
 				rows.Add(Tuple.Create(" ", -1));
-				if (chop) rows.Add(Tuple.Create("⚠ CHOP   EMA " + ChopEmaPeriod + " magnet", 1));
+				if (chop) rows.Add(Tuple.Create("⚠ CHOP   VWAP x" + chopX + "  eff " + chopEff.ToString("0.00"), 1));
 				if (lunch) rows.Add(Tuple.Create("⚠ LUNCH  low vol to " + (LunchEndEt / 100) + ":" + (LunchEndEt % 100).ToString("00"), 4));
 			}
 			if (ShowClocks)
@@ -666,29 +669,21 @@ namespace NinjaTrader.NinjaScript.Indicators
 		[Display(Name = "Lunch end, ET (HHMM)", Order = 3, GroupName = "Warnings")]
 		public int LunchEndEt { get; set; }
 
-		[Range(2, 500)]
-		[Display(Name = "Chop EMA period (chart bars)", Order = 4, GroupName = "Warnings")]
-		public int ChopEmaPeriod { get; set; }
-
-		[Range(5, 240)]
-		[Display(Name = "Chop window (minutes)", Order = 5, GroupName = "Warnings")]
-		public int ChopMinutes { get; set; }
+		[Range(10, 1000)]
+		[Display(Name = "Chop: lookback (chart bars)", Order = 4, GroupName = "Warnings")]
+		public int ChopLookbackBars { get; set; }
 
 		[Range(1, 50)]
-		[Display(Name = "Chop: EMA crosses in window >=", Order = 6, GroupName = "Warnings")]
-		public int ChopCrosses { get; set; }
+		[Display(Name = "Chop: VWAP crosses in lookback >=", Order = 5, GroupName = "Warnings")]
+		public int ChopMinCrosses { get; set; }
+
+		[Range(0.0, 1.0)]
+		[Display(Name = "Chop: efficiency <= (net move / path)", Order = 6, GroupName = "Warnings")]
+		public double ChopMaxEfficiency { get; set; }
 
 		[Range(0, 1000)]
-		[Display(Name = "Chop: price within (pts) of EMA", Order = 7, GroupName = "Warnings")]
-		public double ChopDistance { get; set; }
-
-		[Range(0, 1000)]
-		[Display(Name = "Chop: EMA moved <= (pts) in window", Order = 8, GroupName = "Warnings")]
-		public double ChopSlope { get; set; }
-
-		[Range(0, 120)]
-		[Display(Name = "Chop: hold after last hit (minutes)", Order = 9, GroupName = "Warnings")]
-		public int ChopHoldMinutes { get; set; }
+		[Display(Name = "Chop: newest cross within (bars), 0 = off", Order = 7, GroupName = "Warnings")]
+		public int ChopRecentBars { get; set; }
 
 		[Display(Name = "Draw RTH fib levels (0/23.6/38.2/50/61.8, 76.4-78.6 Sniper's Alley)", Description = "Fib retracement of today's RTH range (low = 0%, high = 100%), the range the Range row measures; 76.4-78.6% shaded. Needs the warnings on.", Order = 10, GroupName = "Warnings")]
 		public bool ShowFibLevels { get; set; }
